@@ -26,6 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -601,7 +602,9 @@ async def main(verbose: bool = False) -> int:
     example = (PROJECT_ROOT / "config" / "config.example.yaml").read_text(encoding="utf-8")
     cli_tmp = tmp / "cli-data"
     cli_tmp.mkdir(parents=True, exist_ok=True)
-    cli_cfg.write_text(example.replace("data_dir: data", f"data_dir: {cli_tmp.as_posix()}"), encoding="utf-8")
+    example = example.replace("data_dir: data", f"data_dir: {cli_tmp.as_posix()}")
+    example = example.replace("config/secrets/cookies.json", (cli_tmp / "missing.json").as_posix())
+    cli_cfg.write_text(example, encoding="utf-8")
 
     async def _cli_version():
         result = await asyncio.to_thread(_run_cli, ["version"])
@@ -650,8 +653,10 @@ async def main(verbose: bool = False) -> int:
         assert result.returncode == 0 and target.is_file(), result.stderr
         with closing(sqlite3.connect(target)) as snapshot:
             assert snapshot.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        before = target.read_bytes()
         again = await asyncio.to_thread(_run_cli, command)
-        assert again.returncode != 0 and "已存在" in again.stdout
+        assert again.returncode == 1 and "已存在" in again.stderr, (again.returncode, again.stderr)
+        assert target.read_bytes() == before, "同名目标被意外改写"
         return "快照完整且拒绝同名覆盖"
 
     await check("CLI backup", _cli_backup)
@@ -1485,7 +1490,12 @@ def cli() -> int:
     parser.add_argument("--verbose", action="store_true", help="打印更多细节")
     args = parser.parse_args()
     try:
-        return asyncio.run(main(args.verbose))
+        # 正式服务的目录、密钥和端口也可能通过 shell 环境传入。验证只用临时配置。
+        with patch.dict(os.environ):
+            for name in list(os.environ):
+                if name.startswith("PDD_CS_"):
+                    del os.environ[name]
+            return asyncio.run(main(args.verbose))
     except KeyboardInterrupt:
         return 130
 
