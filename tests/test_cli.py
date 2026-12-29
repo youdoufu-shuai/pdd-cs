@@ -88,9 +88,9 @@ def test_cli_doctor_offline_does_not_construct_platform_client(tmp_path, monkeyp
     from pdd_cs.config import Config
     from pdd_cs.pdd.auth import CookieStore
 
-    cfg = Config.load(_make_config(tmp_path))
-    cfg.shops[0].cookie_file = tmp_path / "mock-cookies.json"
-    CookieStore(cfg.shops[0].cookie_file).save_text("PASS_ID=synthetic-test")
+    cfg = Config.load(_make_config(tmp_path), root=tmp_path)
+    cfg.pdd.cookie_file = tmp_path / "mock-cookies.json"
+    CookieStore(cfg.pdd.cookie_file).save_text("PASS_ID=synthetic-test")
     monkeypatch.setattr(cli, "_load_config", lambda _args: cfg)
 
     def unexpected_network(*_args, **_kwargs):

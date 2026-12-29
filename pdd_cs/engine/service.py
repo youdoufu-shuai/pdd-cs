@@ -219,7 +219,7 @@ class PDDAutoReplyService:
         return self.status()
 
     async def reload_from_disk(self, *, allow_degraded: bool = True) -> dict[str, Any]:
-        new_config = Config.load(self.config.source)
+        new_config = self.config.reload()
         return await self.reload(new_config, allow_degraded=allow_degraded)
 
     def submit(self, coro, timeout: float = 120.0):

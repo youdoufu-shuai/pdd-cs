@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from pdd_cs import web_admin
-from pdd_cs.config import PROJECT_ROOT, Config
+from pdd_cs.config import TEMPLATE_CONFIG_DIR, Config
 from pdd_cs.engine.service import PDDAutoReplyService
 from pdd_cs.pdd.api import PDDSessionExpired
 from pdd_cs.pdd.cdp_login import LoginError
@@ -23,36 +23,13 @@ MOCK_COOKIE = (
 )
 
 
-def _temp_config(tmp_path: Path, *, shops_empty: bool = True) -> Config:
-    """生成一份完全隔离的临时配置（数据/规则/知识库/人设都在 tmp）。"""
-    text = (PROJECT_ROOT / "config" / "config.example.yaml").read_text(encoding="utf-8")
-    text = text.replace("data_dir: data", f"data_dir: {(tmp_path / 'data').as_posix()}")
-    text = text.replace("persona_file: config/persona.md", f"persona_file: {(tmp_path / 'persona.md').as_posix()}")
-    text = text.replace("dir: config/knowledge", f"dir: {(tmp_path / 'knowledge').as_posix()}")
-    for name in ("keywords", "transfer", "replace", "filters", "goods", "compliance", "blacklist", "qc"):
-        text = text.replace(f"config/rules/{name}.yaml", str(tmp_path / "rules" / f"{name}.yaml"))
-    text = text.replace(
-        "cookie_file: config/secrets/cookies.json",
-        f"cookie_file: {(tmp_path / 'cookies.json').as_posix()}",
-    )
-    text = text.replace("shops: []", "shops: []")
-    path = tmp_path / "config.yaml"
-    path.write_text(text, encoding="utf-8")
-
-    (tmp_path / "rules").mkdir(parents=True, exist_ok=True)
-    for name in ("keywords", "transfer", "replace", "filters", "goods", "compliance", "blacklist", "qc"):
-        source = PROJECT_ROOT / "config" / "rules" / f"{name}.yaml"
-        if source.exists():
-            shutil.copyfile(source, tmp_path / "rules" / f"{name}.yaml")
-    shutil.copyfile(PROJECT_ROOT / "config" / "persona.md", tmp_path / "persona.md")
-    shutil.copytree(PROJECT_ROOT / "config" / "knowledge", tmp_path / "knowledge", dirs_exist_ok=True)
-    # 模板文件可能是线上/本地已生成的；测试里清掉，确保「一键生成」从空开始
-    for generated in ("product-catalog.md", "after-sales-playbook.md"):
-        (tmp_path / "knowledge" / generated).unlink(missing_ok=True)
-    (tmp_path / "data").mkdir(exist_ok=True)
-    # 测试店铺 Cookie 路径按项目根解析，清理其他测试可能遗留的文件
-    (PROJECT_ROOT / "config" / "secrets" / "shop-a.json").unlink(missing_ok=True)
-    return Config.load(path)
+def _temp_config(tmp_path: Path) -> Config:
+    """从随包模板初始化隔离工作区，不碰当前用户的配置、知识库和登录文件。"""
+    config_dir = tmp_path / "config"
+    shutil.copytree(TEMPLATE_CONFIG_DIR, config_dir)
+    path = config_dir / "config.yaml"
+    shutil.copyfile(config_dir / "config.example.yaml", path)
+    return Config.load(path, root=tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +64,7 @@ def test_apply_settings_updates_and_restart_flag(tmp_path):
     assert result["restart_required"] is True
     assert "behavior.default_reply" in result["changed"]
 
-    reloaded = Config.load(config.source)
+    reloaded = config.reload()
     assert reloaded.behavior.default_reply == "您好，客服马上为您处理"
     assert reloaded.behavior.no_match == "default"
     assert reloaded.llm.api_key == "sk-new-key-0001"
@@ -115,27 +92,79 @@ def test_apply_settings_rejects_bad_values(tmp_path):
 # ---------------------------------------------------------------------------
 # 店铺管理
 # ---------------------------------------------------------------------------
+def test_first_dashboard_save_keeps_example_and_project_separate(tmp_path):
+    root = tmp_path / "my-workspace"
+    template = root / "config" / "config.example.yaml"
+    template.parent.mkdir(parents=True)
+    template.write_text("server:\n  port: 41234\n", encoding="utf-8")
+    before = template.read_bytes()
+    cfg = Config.load(root=root)
+    assert cfg.server.port == 41234
+    assert web_admin.config_path(cfg) == root / "config" / "config.yaml"
+
+    saved = web_admin.add_shop(cfg, "local-a", "本地店铺")
+    assert template.read_bytes() == before
+    assert saved.source == root / "config" / "config.yaml"
+    assert saved.server.port == 41234
+    assert saved.data_dir == root / "data"
+    assert saved.shop_profile("local-a").cookie_file == root / "config" / "secrets" / "local-a.json"
+    assert cfg.reload().shop_profile("local-a").name == "本地店铺"
+
+
+def test_first_save_respects_custom_missing_config_path(tmp_path):
+    target = tmp_path / "overrides" / "other.yaml"
+    default_file = tmp_path / "config" / "config.yaml"
+    default_file.parent.mkdir()
+    default_file.write_text("server:\n  port: 41235\n", encoding="utf-8")
+    before = default_file.read_bytes()
+    cfg = Config.load("overrides/other.yaml", root=tmp_path)
+    assert cfg.source is None
+    assert cfg.reload().write_path == target
+    saved = web_admin.add_shop(cfg, "another", "另一个店铺")
+    assert saved.source == target
+    assert default_file.read_bytes() == before
+    assert cfg.reload().shop_profile("another").name == "另一个店铺"
+
+
+def test_two_workspaces_keep_same_shop_independent(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_admin, "PDDClient", _FakeClient)
+    left = web_admin.add_shop(_temp_config(tmp_path / "left"), "shop-a", "测试店铺")
+    right = web_admin.add_shop(_temp_config(tmp_path / "right"), "shop-a", "测试店铺")
+    left_path = left.shop_profile("shop-a").cookie_file
+    right_path = right.shop_profile("shop-a").cookie_file
+    assert left_path != right_path
+    assert left_path.is_relative_to(tmp_path / "left")
+    assert right_path.is_relative_to(tmp_path / "right")
+    web_admin.LoginManager(left).cookie_login("shop-a", MOCK_COOKIE)
+    assert left_path.is_file() and not right_path.exists()
+    before = left_path.read_bytes()
+    web_admin.LoginManager(right).cookie_login("shop-a", MOCK_COOKIE)
+    assert web_admin.delete_shop_cookie(right, "shop-a")
+    assert not right_path.exists()
+    assert left_path.read_bytes() == before
+
+
 def test_shop_crud(tmp_path):
     config = _temp_config(tmp_path)
     shops = web_admin.shop_snapshots(config)
     assert len(shops) == 1 and shops[0]["id"] == "default"
 
     web_admin.add_shop(config, "shop-a", "测试店铺")
-    config = Config.load(config.source)
+    config = config.reload()
     shops = web_admin.shop_snapshots(config)
     assert [item["id"] for item in shops] == ["shop-a"]
 
     web_admin.add_shop(config, "shop-b", "B店")
-    config = Config.load(config.source)
+    config = config.reload()
     assert [item["id"] for item in web_admin.shop_snapshots(config)] == ["shop-a", "shop-b"]
 
     web_admin.update_shop(config, "shop-b", name="B店（百货）", enabled=False)
-    config = Config.load(config.source)
+    config = config.reload()
     shop = next(item for item in web_admin.shop_snapshots(config) if item["id"] == "shop-b")
     assert shop["name"] == "B店（百货）" and shop["enabled"] is False
 
     web_admin.delete_shop(config, "shop-b")
-    config = Config.load(config.source)
+    config = config.reload()
     assert [item["id"] for item in web_admin.shop_snapshots(config)] == ["shop-a"]
 
     try:
@@ -172,19 +201,20 @@ class _FakeExpiredClient(_FakeClient):
 def test_cookie_login_success(tmp_path, monkeypatch):
     config = _temp_config(tmp_path)
     web_admin.add_shop(config, "shop-a", "测试店铺")
-    config = Config.load(config.source)
+    config = config.reload()
     monkeypatch.setattr(web_admin, "PDDClient", _FakeClient)
 
     result = web_admin.LoginManager(config).cookie_login("shop-a", MOCK_COOKIE)
     assert result["ok"] is True and result["shop_name"] == "测试店铺"
     cookie_path = Path(config.shop_profile("shop-a").cookie_file)
+    assert cookie_path == tmp_path.resolve() / "config" / "secrets" / "shop-a.json"
     assert cookie_path.exists()
 
 
 def test_cookie_login_rejects_wrong_shop(tmp_path, monkeypatch):
     config = _temp_config(tmp_path)
     web_admin.add_shop(config, "shop-a", "另一个店铺")
-    config = Config.load(config.source)
+    config = config.reload()
     monkeypatch.setattr(web_admin, "PDDClient", _FakeClient)
     with pytest.raises(web_admin.SettingsError, match="登录态属于"):
         web_admin.LoginManager(config).cookie_login("shop-a", MOCK_COOKIE)
@@ -194,7 +224,7 @@ def test_cookie_login_rejects_wrong_shop(tmp_path, monkeypatch):
 def test_cookie_login_invalid_session_removes_cookie(tmp_path, monkeypatch):
     config = _temp_config(tmp_path)
     web_admin.add_shop(config, "shop-a", "测试店铺")
-    config = Config.load(config.source)
+    config = config.reload()
     monkeypatch.setattr(web_admin, "PDDClient", _FakeExpiredClient)
     with pytest.raises(web_admin.SettingsError, match="登录态已失效"):
         web_admin.LoginManager(config).cookie_login("shop-a", MOCK_COOKIE)
@@ -206,7 +236,7 @@ def test_qr_login_session(tmp_path, monkeypatch):
 
     config = _temp_config(tmp_path)
     web_admin.add_shop(config, "shop-a", "测试店铺")
-    config = Config.load(config.source)
+    config = config.reload()
     monkeypatch.setattr(web_admin, "find_chrome", lambda: "/usr/bin/google-chrome")
     monkeypatch.setattr(web_admin, "chrome_version", lambda path: "Google Chrome 155.0.0.0")
     monkeypatch.setattr(web_admin, "display_available", lambda: False)
@@ -243,7 +273,7 @@ def test_qr_login_reuse_and_cancel(tmp_path, monkeypatch):
 
     config = _temp_config(tmp_path)
     web_admin.add_shop(config, "shop-a", "测试店铺")
-    config = Config.load(config.source)
+    config = config.reload()
     monkeypatch.setattr(web_admin, "find_chrome", lambda: "/usr/bin/google-chrome")
     monkeypatch.setattr(web_admin, "chrome_version", lambda path: "Google Chrome 155.0.0.0")
     monkeypatch.setattr(web_admin, "display_available", lambda: False)
@@ -299,7 +329,7 @@ def test_browser_login_requires_chrome(tmp_path, monkeypatch):
 def test_login_export_import_bundle(tmp_path, monkeypatch):
     config = _temp_config(tmp_path)
     web_admin.add_shop(config, "shop-a", "测试店铺")
-    config = Config.load(config.source)
+    config = config.reload()
     monkeypatch.setattr(web_admin, "PDDClient", _FakeClient)
     manager = web_admin.LoginManager(config)
 
@@ -319,6 +349,7 @@ def test_login_export_import_bundle(tmp_path, monkeypatch):
     assert "cookies" in export["file_text"]
 
     cookie_path = Path(config.shop_profile("shop-a").cookie_file)
+    assert cookie_path == tmp_path.resolve() / "config" / "secrets" / "shop-a.json"
     cookie_path.unlink()
     imported = manager.import_bundle("shop-a", export["code"])
     assert imported["imported"] is True and imported["session_valid"] is True
@@ -332,7 +363,7 @@ def test_login_export_import_bundle(tmp_path, monkeypatch):
 
     # 跨店铺导入给出提醒
     web_admin.add_shop(config, "shop-b", "B店")
-    config = Config.load(config.source)
+    config = config.reload()
     manager = web_admin.LoginManager(config)
     imported = manager.import_bundle("shop-b", export["code"])
     assert imported["source_shop"] == "shop-a"
@@ -404,7 +435,7 @@ def test_style_presets_one_click_apply(tmp_path):
     assert "自定义：先确认店铺信息" in result["persona"]  # 保留原合规段落
     assert result["backup"] and Path(result["backup"]).exists()
 
-    reloaded = Config.load(config.source)
+    reloaded = config.reload()
     assert reloaded.behavior.default_reply == result["default_reply"]
     assert "专业简洁" in web_admin.read_persona(reloaded)
 
@@ -442,7 +473,7 @@ def test_service_reload_degraded(tmp_path):
         assert status["started"] is True
         assert status["setup_mode"] is True  # 默认店铺没有 Cookie，进入待登录模式
 
-        new_config = Config.load(config.source)
+        new_config = config.reload()
         new_config.behavior.default_reply = "热重载后的默认回复"
         result = asyncio.run(service.reload(new_config, allow_degraded=True))
         assert result["started"] is True

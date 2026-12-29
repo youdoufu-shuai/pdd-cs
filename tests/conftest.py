@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pdd_cs.config import PROJECT_ROOT, Config, ensure_dirs  # noqa: E402
+from pdd_cs.config import TEMPLATE_CONFIG_DIR, Config, ensure_dirs  # noqa: E402
 from pdd_cs.engine.service import PDDAutoReplyService  # noqa: E402
 from pdd_cs.pdd.auth import CookieStore  # noqa: E402
 
@@ -33,9 +34,8 @@ def isolate_deployment_settings(monkeypatch):
 @pytest.fixture()
 def config(tmp_path: Path) -> Config:
     """测试配置：使用示例配置，改写数据目录 / Cookie 路径，关闭 LLM 与面板。"""
-    cfg = Config.load(PROJECT_ROOT / "config" / "config.example.yaml")
-    cfg.data_dir = tmp_path / "data"
-    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(TEMPLATE_CONFIG_DIR, tmp_path / "config")
+    cfg = Config.load(root=tmp_path)
     cfg.pdd.cookie_file = tmp_path / "cookies.json"
     cfg.llm.enabled = False
     cfg.dashboard.enabled = False

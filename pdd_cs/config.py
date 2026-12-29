@@ -500,6 +500,7 @@ class Config:
     ):
         self.root = root
         self.source = source
+        self._requested_path: Path | None = None
         self.data = data
         self.shop_id = shop_id
         self.shop_name = shop_name or str(data.get("pdd", {}).get("shop_hint", ""))
@@ -929,30 +930,40 @@ class Config:
             f"面板: http://{self.server.host}:{self.server.port}/"
         )
 
+    @property
+    def write_path(self) -> Path:
+        """首次保存也沿用指定配置文件，避免改写样例或其他目录里的配置。"""
+        return self.source or self._requested_path or self.root / "config" / "config.yaml"
+
+    def reload(self) -> "Config":
+        """热重载时保留工作目录，确保相对路径仍指向同一批店铺。"""
+        return Config.load(self.source or self._requested_path, root=self.root)
+
     @classmethod
-    def load(cls, path: str | Path | None = None) -> "Config":
-        root = PROJECT_ROOT
+    def load(cls, path: str | Path | None = None, *, root: Path | None = None) -> "Config":
+        root = PROJECT_ROOT if root is None else Path(root).resolve()
         if path is None:
-            env_path = os.getenv("PDD_CS_CONFIG", "").strip()
-            if env_path:
-                path = env_path
-            else:
-                path = DEFAULT_CONFIG_PATH
-                if not path.exists() and EXAMPLE_CONFIG_PATH.exists():
-                    path = EXAMPLE_CONFIG_PATH
-        config_path = Path(path)
+            path = os.getenv("PDD_CS_CONFIG", "").strip() or None
+        config_path = Path(path) if path is not None else root / "config" / "config.yaml"
         if not config_path.is_absolute():
             config_path = root / config_path
 
+        # 仓库首次启动可借用样例读取默认设置。首次保存应创建 config.yaml。
+        read_path = config_path
+        if path is None and not config_path.exists():
+            read_path = root / "config" / "config.example.yaml"
+
         raw: dict[str, Any] = {}
-        if config_path.exists():
-            with config_path.open("r", encoding="utf-8") as fh:
+        if read_path.exists():
+            with read_path.open("r", encoding="utf-8") as fh:
                 loaded = yaml.safe_load(fh) or {}
             if not isinstance(loaded, dict):
-                raise ValueError(f"配置文件格式错误（应为 YAML 映射）: {config_path}")
+                raise ValueError(f"配置文件格式错误（应为 YAML 映射）: {read_path}")
             raw = loaded
         data = _deep_merge(DEFAULTS, raw)
         config = cls(data, root=root, source=config_path if config_path.exists() else None)
+        if path is not None and config.source is None:
+            config._requested_path = config_path
         return apply_env_overrides(config)
 
 

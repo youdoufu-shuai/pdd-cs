@@ -190,7 +190,7 @@ def cmd_demo(args) -> int:
 
 def cmd_init(args) -> int:
     print(BANNER)
-    ensure_dirs(Config.load())
+    ensure_dirs(Config.load(root=PROJECT_ROOT))
     config_dir = PROJECT_ROOT / "config"
     target = config_dir / "config.yaml"
     if target.exists() and not args.force:
@@ -478,7 +478,7 @@ def cmd_login(args) -> int:
                 chrome_path=args.chrome,
                 timeout_seconds=args.timeout,
                 keep_open=args.keep_open,
-                user_data_dir=PROJECT_ROOT / "data" / "chrome-profile",
+                user_data_dir=config.data_dir / "chrome-profile" / profile.id,
             )
     except LoginError as exc:
         print(f"❌ 登录失败：{exc}")

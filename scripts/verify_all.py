@@ -18,6 +18,7 @@ import copy
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -85,13 +87,13 @@ def _http_json(url: str, method: str = "GET", payload: dict | None = None) -> di
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _run_cli(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
+def _run_cli(args: list[str], timeout: int = 120, *, workspace: Path) -> subprocess.CompletedProcess:
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(ROOT)
+    env["PYTHONPATH"] = str(workspace)
     env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         [sys.executable, "-m", "pdd_cs", *args],
-        cwd=str(ROOT),
+        cwd=str(workspace),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -107,7 +109,7 @@ async def main(verbose: bool = False) -> int:
 
     tmp = Path(tempfile.mkdtemp(prefix="pdd-cs-verify-"))
     from mock.pdd_mock import MockPDDServer, make_push
-    from pdd_cs.config import PROJECT_ROOT, Config, ensure_dirs
+    from pdd_cs.config import TEMPLATE_CONFIG_DIR, Config, ensure_dirs
     from pdd_cs.constants import (
         ACTION_DEFAULT,
         ACTION_FILTERED,
@@ -139,7 +141,9 @@ async def main(verbose: bool = False) -> int:
 
     await check("依赖导入（websockets / PyYAML）", _deps)
 
-    config = Config.load(PROJECT_ROOT / "config" / "config.example.yaml")
+    sandbox = tmp / "workspace"
+    shutil.copytree(TEMPLATE_CONFIG_DIR, sandbox / "config")
+    config = Config.load(sandbox / "config" / "config.example.yaml", root=sandbox)
     config.data_dir = tmp / "data"
     config.pdd.cookie_file = tmp / "cookies.json"
     config.llm.enabled = False
@@ -598,8 +602,11 @@ async def main(verbose: bool = False) -> int:
     # 11. CLI
     # ---------------------------------------------------------------
     print("\n[11] 命令行工具")
+    # 让子进程按安装包模式解析相对路径，读写都限制在验证目录内。
+    shutil.copytree(ROOT / "pdd_cs", sandbox / "pdd_cs", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    run_cli = partial(_run_cli, workspace=sandbox)
     cli_cfg = tmp / "cli-config.yaml"
-    example = (PROJECT_ROOT / "config" / "config.example.yaml").read_text(encoding="utf-8")
+    example = (sandbox / "config" / "config.example.yaml").read_text(encoding="utf-8")
     cli_tmp = tmp / "cli-data"
     cli_tmp.mkdir(parents=True, exist_ok=True)
     example = example.replace("data_dir: data", f"data_dir: {cli_tmp.as_posix()}")
@@ -607,7 +614,7 @@ async def main(verbose: bool = False) -> int:
     cli_cfg.write_text(example, encoding="utf-8")
 
     async def _cli_version():
-        result = await asyncio.to_thread(_run_cli, ["version"])
+        result = await asyncio.to_thread(run_cli, ["version"])
         assert result.returncode == 0 and "pdd-cs" in result.stdout
         return result.stdout.strip()
 
@@ -615,7 +622,7 @@ async def main(verbose: bool = False) -> int:
 
     async def _cli_simulate():
         result = await asyncio.to_thread(
-            _run_cli, ["simulate", "什么时候发货？", "我要退货", "--config", str(cli_cfg)]
+            run_cli, ["simulate", "什么时候发货？", "我要退货", "--config", str(cli_cfg)]
         )
         assert result.returncode == 0, result.stderr
         assert "关键词" in result.stdout or "keyword" in result.stdout
@@ -624,7 +631,7 @@ async def main(verbose: bool = False) -> int:
     await check("CLI simulate", _cli_simulate)
 
     async def _cli_stats():
-        result = await asyncio.to_thread(_run_cli, ["stats", "--config", str(cli_cfg)])
+        result = await asyncio.to_thread(run_cli, ["stats", "--config", str(cli_cfg)])
         assert result.returncode == 0 and "今日统计" in result.stdout
         return "统计命令正常"
 
@@ -633,7 +640,7 @@ async def main(verbose: bool = False) -> int:
     async def _cli_export():
         target = tmp / "cli-export.json"
         result = await asyncio.to_thread(
-            _run_cli, ["export", "--config", str(cli_cfg), "--output", str(target)]
+            run_cli, ["export", "--config", str(cli_cfg), "--output", str(target)]
         )
         assert result.returncode == 0, result.stderr
         assert target.exists()
@@ -649,12 +656,12 @@ async def main(verbose: bool = False) -> int:
 
         target = tmp / "cli-backup.sqlite3"
         command = ["backup", "--config", str(cli_cfg), "--output", str(target)]
-        result = await asyncio.to_thread(_run_cli, command)
+        result = await asyncio.to_thread(run_cli, command)
         assert result.returncode == 0 and target.is_file(), result.stderr
         with closing(sqlite3.connect(target)) as snapshot:
             assert snapshot.execute("PRAGMA quick_check").fetchone() == ("ok",)
         before = target.read_bytes()
-        again = await asyncio.to_thread(_run_cli, command)
+        again = await asyncio.to_thread(run_cli, command)
         assert again.returncode == 1 and "已存在" in again.stderr, (again.returncode, again.stderr)
         assert target.read_bytes() == before, "同名目标被意外改写"
         return "快照完整且拒绝同名覆盖"
@@ -662,14 +669,14 @@ async def main(verbose: bool = False) -> int:
     await check("CLI backup", _cli_backup)
 
     async def _cli_demo():
-        result = await asyncio.to_thread(_run_cli, ["demo", "--no-browser", "--port", "0", "--seconds", "1"])
+        result = await asyncio.to_thread(run_cli, ["demo", "--no-browser", "--port", "0", "--seconds", "1"])
         assert result.returncode == 0 and "演示已结束" in result.stdout, result.stderr
         return "双店铺演示可启动和退出"
 
     await check("CLI demo", _cli_demo)
 
     async def _cli_doctor():
-        result = await asyncio.to_thread(_run_cli, ["doctor", "--offline", "--config", str(cli_cfg)])
+        result = await asyncio.to_thread(run_cli, ["doctor", "--offline", "--config", str(cli_cfg)])
         assert result.returncode in (0, 1)
         assert "环境自检" in result.stdout and "Cookie" in result.stdout
         return "自检流程完整"
@@ -677,7 +684,7 @@ async def main(verbose: bool = False) -> int:
     await check("CLI doctor", _cli_doctor)
 
     async def _cli_welcome():
-        result = await asyncio.to_thread(_run_cli, [])
+        result = await asyncio.to_thread(run_cli, [])
         assert result.returncode == 0, result.stderr
         assert "第一次使用" in result.stdout
         assert "pdd_cs setup" in result.stdout
@@ -690,7 +697,7 @@ async def main(verbose: bool = False) -> int:
 
         target = tmp / "cli-setup.yaml"
         result = await asyncio.to_thread(
-            _run_cli,
+            run_cli,
             ["setup", "--yes", "--config", str(target), "--port", "40123",
              "--shops", "demo-a:A店"],
         )
@@ -702,22 +709,23 @@ async def main(verbose: bool = False) -> int:
 
     await check("CLI setup 新手向导", _cli_setup)
 
+    launcher = "start.bat" if os.name == "nt" else "start.sh"
+
     async def _launcher_check():
-        if os.name != "nt":
-            return "非 Windows，跳过 start.bat"
+        command = ["cmd", "/c"] if os.name == "nt" else ["bash"]
         result = await asyncio.to_thread(
             subprocess.run,
-            ["cmd", "/c", "start.bat", "--check"],
-            cwd=str(PROJECT_ROOT),
+            [*command, launcher, "--check"],
+            cwd=str(ROOT),
             capture_output=True,
             timeout=120,
         )
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         assert result.returncode == 0, output
         assert "自检通过" in output
-        return "start.bat 一键启动脚本自检通过"
+        return f"{launcher} 一键启动脚本自检通过"
 
-    await check("一键启动脚本 start.bat", _launcher_check)
+    await check(f"一键启动脚本 {launcher}", _launcher_check)
 
     # ---------------------------------------------------------------
     # 12. 多店铺
@@ -760,7 +768,7 @@ async def main(verbose: bool = False) -> int:
             "overrides": {"pdd": {"base_url": mock_b.base_url, "ws_url": mock_b.ws_url}},
         },
     ]
-    multi_cfg = Config(multi_data, root=PROJECT_ROOT)
+    multi_cfg = Config(multi_data, root=sandbox)
     ensure_dirs(multi_cfg)
     for shop_id in ("shop-a", "shop-b"):
         CookieStore(multi_cfg.shop_profile(shop_id).cookie_file).save_text(MOCK_COOKIE)
@@ -927,10 +935,9 @@ async def main(verbose: bool = False) -> int:
         await check("话术/知识库合规体检", _lint)
 
         async def _rules_io():
-            import shutil as _shutil
 
             kw_copy = tmp / "verify-keywords.yaml"
-            _shutil.copyfile(multi_cfg.rules.keyword_file, kw_copy)
+            shutil.copyfile(multi_cfg.rules.keyword_file, kw_copy)
             multi_cfg.rules.keyword_file = kw_copy
             target = tmp / "verify-keywords.csv"
             count = export_csv(multi_cfg, "keywords", target)
@@ -974,7 +981,7 @@ async def main(verbose: bool = False) -> int:
                     "format": "dingtalk",
                     "events": [EVENT_TRANSFER],
                 }
-                cfg2 = Config(alert_cfg, root=PROJECT_ROOT)
+                cfg2 = Config(alert_cfg, root=sandbox)
                 notifier = AlertNotifier(cfg2.alerts)
                 assert notifier.notify(
                     EVENT_TRANSFER, "告警验证", "转人工了", shop_id="shop-a", shop_name="验证A店", force=True
@@ -1061,7 +1068,7 @@ async def main(verbose: bool = False) -> int:
                 "offline_after_seconds": 30,
                 "offline_repeat_seconds": 3600,
             }
-            offline_cfg = Config(offline_data, root=PROJECT_ROOT)
+            offline_cfg = Config(offline_data, root=sandbox)
             offline_service = PDDAutoReplyService(offline_cfg)
             try:
                 assert offline_service.check_offline_alerts(now=100.0) == []
@@ -1079,8 +1086,9 @@ async def main(verbose: bool = False) -> int:
         await check("店铺掉线 Webhook 告警", _offline_alert)
 
         async def _strict_healthz():
-            health_cfg = Config(copy.deepcopy(config.data), root=PROJECT_ROOT)
-            health_cfg.data["app"] = {**health_cfg.data.get("app", {}), "data_dir": str(tmp / "health-data")}
+            health_data = copy.deepcopy(config.data)
+            health_data["app"]["data_dir"] = str(tmp / "health-data")
+            health_cfg = Config(health_data, root=sandbox)
             health_cfg.server.host = "127.0.0.1"
             health_cfg.server.port = 0
             health_cfg.dashboard.enabled = False
@@ -1110,11 +1118,9 @@ async def main(verbose: bool = False) -> int:
         await check("严格健康检查 /healthz?strict=1", _strict_healthz)
 
         async def _auth_token():
-            auth_cfg = Config(copy.deepcopy(config.data), root=PROJECT_ROOT)
-            auth_cfg.data["app"] = {
-                **auth_cfg.data.get("app", {}),
-                "data_dir": str(tmp / "auth-data"),
-            }
+            auth_data = copy.deepcopy(config.data)
+            auth_data["app"]["data_dir"] = str(tmp / "auth-data")
+            auth_cfg = Config(auth_data, root=sandbox)
             auth_cfg.server.host = "127.0.0.1"
             auth_cfg.server.port = 0
             auth_cfg.server.auth_token = "v" * 32
@@ -1183,7 +1189,7 @@ async def main(verbose: bool = False) -> int:
             old_port = os.environ.get("PDD_CS_PORT")
             os.environ["PDD_CS_PORT"] = "40123"
             try:
-                cfg = Config.load(PROJECT_ROOT / "config" / "config.example.yaml")
+                cfg = Config.load(sandbox / "config" / "config.example.yaml", root=sandbox)
                 assert cfg.server.port == 40123
             finally:
                 if old_port is None:
@@ -1193,7 +1199,7 @@ async def main(verbose: bool = False) -> int:
             os.environ["PDD_CS_PORT"] = "bad"
             try:
                 try:
-                    Config.load(PROJECT_ROOT / "config" / "config.example.yaml")
+                    Config.load(sandbox / "config" / "config.example.yaml", root=sandbox)
                 except ValueError:
                     pass
                 else:  # pragma: no cover
@@ -1249,11 +1255,11 @@ async def main(verbose: bool = False) -> int:
     web_rules.mkdir(parents=True, exist_ok=True)
     for rule_name in ("keywords", "transfer", "replace", "filters", "goods",
                       "compliance", "blacklist", "qc"):
-        source_file = PROJECT_ROOT / "config" / "rules" / f"{rule_name}.yaml"
+        source_file = sandbox / "config" / "rules" / f"{rule_name}.yaml"
         if source_file.exists():
             (web_rules / f"{rule_name}.yaml").write_bytes(source_file.read_bytes())
     (tmp / "web-knowledge").mkdir(parents=True, exist_ok=True)
-    for knowledge_file in (PROJECT_ROOT / "config" / "knowledge").glob("*.md"):
+    for knowledge_file in (sandbox / "config" / "knowledge").glob("*.md"):
         (tmp / "web-knowledge" / knowledge_file.name).write_bytes(knowledge_file.read_bytes())
     web_data["rules"] = {
         "keyword_file": str(web_rules / "keywords.yaml"),
@@ -1268,9 +1274,9 @@ async def main(verbose: bool = False) -> int:
     web_data["knowledge"] = {**web_data.get("knowledge", {}), "dir": str(tmp / "web-knowledge")}
     web_data["persona_file"] = str(tmp / "web-persona.md")
     (tmp / "web-persona.md").write_text(
-        (PROJECT_ROOT / "config" / "persona.md").read_text(encoding="utf-8"), encoding="utf-8"
+        (sandbox / "config" / "persona.md").read_text(encoding="utf-8"), encoding="utf-8"
     )
-    web_cfg = Config(web_data, root=PROJECT_ROOT)
+    web_cfg = Config(web_data, root=sandbox)
     web_cfg.source = tmp / "web-config.yaml"  # 隔离：网页设置写到临时文件
     ensure_dirs(web_cfg)
     web_service = PDDAutoReplyService(web_cfg)
@@ -1362,7 +1368,7 @@ async def main(verbose: bool = False) -> int:
                 "chrome",
                 "--status",
                 "--json",
-                cwd=str(PROJECT_ROOT),
+                cwd=str(sandbox),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -1458,10 +1464,6 @@ async def main(verbose: bool = False) -> int:
             web_dashboard.stop()
         await web_service.stop()
         await web_mock.stop()
-        try:
-            (PROJECT_ROOT / "config" / "secrets" / "web-shop.json").unlink()
-        except OSError:
-            pass
 
     # ---------------------------------------------------------------
     # 收尾

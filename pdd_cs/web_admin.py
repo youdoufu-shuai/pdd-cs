@@ -25,7 +25,7 @@ from typing import Any, Optional
 import yaml
 
 from .alerts import EVENT_STARTUP, AlertNotifier
-from .config import Config, PROJECT_ROOT
+from .config import Config
 from .engine.ai import LLMClient, LLMError
 from .engine.rules import RuleSet, parse_keyword_rules
 from .pdd.api import PDDClient, PDDSessionExpired
@@ -146,9 +146,7 @@ class SettingsError(ValueError):
 # 配置文件读写
 # ---------------------------------------------------------------------------
 def config_path(config: Config) -> Path:
-    if config.source:
-        return Path(config.source)
-    return PROJECT_ROOT / "config" / "config.yaml"
+    return config.write_path
 
 
 def read_config_raw(config: Config) -> dict:
@@ -459,7 +457,7 @@ def apply_settings(config: Config, payload: dict[str, Any]) -> dict[str, Any]:
 
     if changed:
         write_config_raw(config_path(config), raw)
-    new_config = Config.load(config_path(config))
+    new_config = config.reload()
     problems = new_config.validate()
     return {
         "ok": True,
@@ -491,7 +489,7 @@ def _raw_shops(raw: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _resolve_cookie_file(config: Config, shop: dict[str, Any]) -> Path:
     value = Path(str(shop.get("cookie_file") or f"config/secrets/{shop.get('id')}.json"))
-    return value if value.is_absolute() else PROJECT_ROOT / value
+    return value if value.is_absolute() else config.root / value
 
 
 def _find_shop(raw_shops: list[dict[str, Any]], shop_id: str) -> dict[str, Any]:
@@ -556,7 +554,7 @@ def add_shop(config: Config, shop_id: str, name: str) -> Config:
     )
     raw["shops"] = shops
     write_config_raw(config_path(config), raw)
-    return Config.load(config_path(config))
+    return config.reload()
 
 
 def update_shop(
@@ -580,7 +578,7 @@ def update_shop(
         shop["enabled"] = bool(enabled)
     raw["shops"] = shops
     write_config_raw(config_path(config), raw)
-    return Config.load(config_path(config))
+    return config.reload()
 
 
 def delete_shop(config: Config, shop_id: str) -> Config:
@@ -593,7 +591,7 @@ def delete_shop(config: Config, shop_id: str) -> Config:
         raise SettingsError(f"店铺不存在：{shop_id}")
     raw["shops"] = shops
     write_config_raw(config_path(config), raw)
-    return Config.load(config_path(config))
+    return config.reload()
 
 
 def delete_shop_cookie(config: Config, shop_id: str) -> bool:
@@ -843,7 +841,7 @@ class LoginManager:
                 store,
                 timeout_seconds=600,
                 keep_open=False,
-                user_data_dir=PROJECT_ROOT / "data" / "chrome-profile" / shop_id,
+                user_data_dir=self.config.data_dir / "chrome-profile" / shop_id,
             )
             shop_name = ""
             try:
@@ -965,7 +963,7 @@ class LoginManager:
                 qr_image=base64.b64encode(image).decode("ascii"),
             )
 
-        profile_dir = PROJECT_ROOT / "data" / "chrome-profile" / f"{shop_id}-{session_id}"
+        profile_dir = self.config.data_dir / "chrome-profile" / f"{shop_id}-{session_id}"
         try:
             cookies = login_with_browser_headless(
                 store,

@@ -116,7 +116,7 @@ ssh -N -L 38617:127.0.0.1:38617 user@example.com
 <details>
 <summary>运行测试、离线自检和浏览器验收</summary>
 
-在独立虚拟环境中执行。扩展测试另需 Node.js，公开检查需要 Git 工作区。
+在独立虚拟环境中执行。测试店铺的登录文件和会话库保存在临时目录中。扩展测试另需 Node.js，公开检查需要 Git 工作区。
 
 ```bash
 python -m pip install -e ".[dev]"

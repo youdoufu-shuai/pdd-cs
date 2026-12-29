@@ -43,7 +43,6 @@ from .engine.service import PDDAutoReplyService
 from .knowledge_templates import ensure_knowledge_templates
 from .web_admin import (
     LoginManager,
-    config_path,
     SettingsError,
     add_shop,
     apply_settings,
@@ -583,7 +582,7 @@ class DashboardServer:
                     status = service.status()
                     self._send_json(
                         {
-                            "config_path": str(service.config.source or ""),
+                            "config_path": str(service.config.write_path),
                             "setup_mode": status.get("setup_mode"),
                             "shops": shop_snapshots(service.config, service.workers),
                             "capability": admin.capability(),
@@ -825,7 +824,7 @@ class DashboardServer:
                     return
                 if path == "/api/settings":
                     apply_settings(service.config, data)
-                    new_config = Config.load(config_path(service.config))
+                    new_config = service.config.reload()
                     result = self._reload_with(new_config)
                     result["settings"] = settings_snapshot(service.config)
                     result["restart_required"] = bool(data.get("server"))

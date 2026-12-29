@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 import time
 
 from mock.pdd_mock import MockPDDServer, make_push
-from pdd_cs.config import PROJECT_ROOT, Config, ensure_dirs
+from pdd_cs.config import TEMPLATE_CONFIG_DIR, Config, ensure_dirs
 from pdd_cs.engine.service import PDDAutoReplyService
 from pdd_cs.pdd.auth import CookieStore
 
@@ -26,7 +27,8 @@ def _wait_until(predicate, timeout: float = 12.0) -> bool:
 
 
 def _build_config(tmp_path, mock_a: MockPDDServer, mock_b: MockPDDServer) -> Config:
-    cfg = Config.load(PROJECT_ROOT / "config" / "config.example.yaml")
+    shutil.copytree(TEMPLATE_CONFIG_DIR, tmp_path / "config")
+    cfg = Config.load(root=tmp_path)
     data = dict(cfg.data)
     data["app"] = {**cfg.data.get("app", {}), "data_dir": str(tmp_path / "data")}
     data["shops"] = [
@@ -50,7 +52,7 @@ def _build_config(tmp_path, mock_a: MockPDDServer, mock_b: MockPDDServer) -> Con
         "risk": {**cfg.data["compliance"]["risk"], "min_send_interval_seconds": 0},
     }
     data["dashboard"] = {"enabled": False}
-    return Config(data, root=PROJECT_ROOT)
+    return Config(data, root=tmp_path)
 
 
 def test_multi_shop_end_to_end(tmp_path):
@@ -131,7 +133,7 @@ async def _scenario(tmp_path) -> None:
         # ---- 单店铺失败不影响其它店铺 ----
         broken = Config(data={**cfg.data, "shops": [
             {"id": "bad-shop", "name": "未登录店", "cookie_file": str(tmp_path / "missing.json")},
-        ]}, root=PROJECT_ROOT)
+        ]}, root=tmp_path)
         bad_service = PDDAutoReplyService(broken)
         try:
             try:
