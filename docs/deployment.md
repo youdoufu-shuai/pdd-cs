@@ -109,8 +109,8 @@ monitor:
 
 - systemd：`deploy/pdd-cs.service`，`Restart=always`，5 秒后自动重启；
 - Docker：`restart: unless-stopped`；
-- 所有店铺登录都失效时 `run` 会以非 0 退出，配合守护进程会自动重启，日志里能看到原因，
-  同时你会收到 `session_expired` 告警。
+- 普通 `run` 启动时若所有店铺都未登录，面板仍可用于登录与设置，严格健康检查返回 503。无面板模式下所有店铺均启动失败时，进程返回非零退出码。
+- 同一数据目录只运行一个 `run` 进程。若看到目录已被占用，先查看原有进程。请勿删除运行中的 `.pdd-cs.lock`。端口冲突会在接入店铺前终止启动。
 
 ---
 
@@ -218,15 +218,13 @@ python -m pdd_cs doctor
 - v2.0.1 起安装器会自动给 `chrome_crashpad_handler` 补执行权限，避免 Linux 下
   `posix_spawn ... Permission denied` 崩溃。
 
-### 2.0.1 登录界面（v1.7+）
+### 2.0.1 登录与退出
 
-面板启用访问令牌后，浏览器首次访问会看到安全登录页（不再出现浏览器 401/基本认证弹窗）：
+启用访问令牌后，首次访问会看到[登录页面](login.png)。请在表单中输入令牌。
 
-- 令牌来源：`PDD_CS_AUTH_TOKEN` 环境变量，或 `config/config.yaml` 的 `server.auth_token`；
-  systemd 部署见 `/etc/pdd-cs.env`，建议同时记到 `/opt/pdd-cs/access-credentials.txt`；
-- 登录成功写入 HttpOnly Cookie，HTTPS 下为 Secure；面板右上角可「退出」；
-- 登录失败 8 次/5 分钟会限速 429；登录接口本身要求 JSON + 同源，避免被跨站滥用；
-- Nginx 反代只需：
+- 令牌取自环境变量 `PDD_CS_AUTH_TOKEN` 或 `config/config.yaml` 的 `server.auth_token`。容器部署可在受保护的 `deploy/.env` 中核对，systemd 以实际环境文件为准。
+- 浏览器获得独立的随机会话，最长 7 天。退出立即使当前会话失效，服务重启后所有面板会话需要重新登录。管理员令牌不写进浏览器 Cookie。
+- 会话 Cookie 设为 HttpOnly，HTTPS 下加 Secure。保留同源检查和失败限速，建议使用下面的反向代理设置。
 
 ```nginx
 location / {
@@ -306,7 +304,7 @@ bash deploy/install.sh
 ```
 
 脚本会自动：生成 `config/config.yaml`（没有的话）、创建 `deploy/.env` 并写入随机访问令牌
-和默认少见端口 **38617**、构建并启动容器，最后打印面板地址、令牌和 SSH 隧道命令。
+和默认少见端口 **38617**、构建并启动容器，最后显示面板地址和 SSH 隧道命令。令牌只在 `deploy/.env` 中查看。
 
 **手动步骤**：
 
@@ -354,7 +352,7 @@ journalctl -u pdd-cs -f
 ### 4.1 网页后台（v1.5+）
 
 启动后所有设置都可以在面板完成：登录（扫码/粘贴 Cookie）、**登录态导出/导入**、店铺管理、
-AI Key、回复规则、营业时间、告警、话术、知识库。保存后自动重连店铺，**不用改配置文件、不用重启**。
+AI Key、回复规则、营业时间、告警、话术、知识库。保存业务设置后会重连店铺。更改面板端口、访问令牌等启动参数后需重启服务。
 服务器无需安装 Chrome：本机登录后导出登录态，服务器粘贴导入即可。
 面板默认只绑 `127.0.0.1`，服务器上通过 SSH 隧道访问即可；绑定公网必须设置访问令牌。
 
@@ -366,24 +364,24 @@ AI Key、回复规则、营业时间、告警、话术、知识库。保存后�
 - [ ] 不要把 `config/secrets/`、`data/`、`config/config.yaml` 提交到 git（项目 `.gitignore`
       和 `.dockerignore` 已默认排除）；
 - [ ] 服务器防火墙只开 SSH 和必要的代理端口；
-- [ ] 定期备份 `data/pdd_cs.db` 与 `config/`（Cookie 会过期，备份主要用于报表与话术）。
+- [ ] 使用 `python -m pdd_cs backup` 创建数据库快照，另行备份配置、登录态与部署环境变量。
 
 ### 6. 升级与迁移
 
+先读 [2.3 备份与回滚](upgrade-2.3.md)，确认已有可恢复的私有副本。安排人工值守并停服，更新代码时保留生产配置。下例假定项目位于 `/opt/pdd-cs`，只需选择对应方式。
+
 ```bash
-# Docker
-cd /opt/pdd-cs && git pull
+# Docker，先在 deploy 目录停服并完成备份
+cd /opt/pdd-cs && git pull --ff-only
 cd deploy && docker compose up -d --build
 
-# systemd
-cd /opt/pdd-cs && git pull
+# systemd，先停服并完成备份
+cd /opt/pdd-cs && git pull --ff-only
 sudo -u pdd-cs .venv/bin/pip install -r requirements.txt
-sudo systemctl restart pdd-cs
+sudo systemctl start pdd-cs
 ```
 
-- 数据库自动迁移（单店铺旧库会迁移为 `default` 店铺，旧表保留备份）；
-- 升级前建议先 `cp data/pdd_cs.db data/pdd_cs.db.bak`；
-- 建议先在本机/测试店铺跑一遍 `pytest` 和 `lint` 再升级。
+升级后检查严格健康探针，并在工作台逐店确认在线状态和待办。迁移后可能找回旧版列表遗漏的待处理会话，请在商家后台核实再标记。
 
 ### 7. 常见问题
 
