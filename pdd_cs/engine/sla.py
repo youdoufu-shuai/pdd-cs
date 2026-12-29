@@ -74,7 +74,7 @@ class ConversationStat:
 
 
 class SLATracker:
-    """会话级响应时效跟踪（内存态，重启后由 SQLite 中的历史消息恢复统计）。"""
+    """会话级响应时效跟踪。本次运行的样本与 SQLite 持久队列分别统计。"""
 
     def __init__(self, *, first_response_seconds: float = 180.0, warn_seconds: float = 120.0):
         self.first_response_seconds = first_response_seconds
@@ -99,7 +99,8 @@ class SLATracker:
         stat.last_in_at = when
         if stat.first_in_at is None:
             stat.first_in_at = when
-        stat.pending_since = when
+        if stat.pending_since is None:
+            stat.pending_since = when
         return stat
 
     def on_outbound(
@@ -146,7 +147,7 @@ class SLATracker:
         """客户还在等、且已超过阈值的会话。"""
         threshold = threshold_seconds if threshold_seconds is not None else self.warn_seconds
         result: list[ConversationStat] = []
-        for stat in self._stats.values():
+        for stat in tuple(self._stats.values()):
             waiting = stat.waiting_seconds
             if waiting is not None and waiting >= threshold and not stat.human_active:
                 result.append(stat)

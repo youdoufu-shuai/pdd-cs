@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from pdd_cs.engine.compliance import ComplianceGuard
-from pdd_cs.utils import now_beijing
 
 
 @pytest.fixture()

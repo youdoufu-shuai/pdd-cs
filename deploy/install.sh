@@ -37,7 +37,7 @@ if [ ! -f config/config.yaml ]; then
 fi
 
 if [ ! -f deploy/.env ]; then
-  cp deploy/.env.example deploy/.env
+  (umask 077 && cp deploy/.env.example deploy/.env)
   TOKEN="$(python3 -c "import secrets;print(secrets.token_urlsafe(32))" 2>/dev/null || openssl rand -hex 24)"
   PORT="${PDD_CS_PORT:-38617}"
   sed -i "s|^PDD_CS_PORT=.*|PDD_CS_PORT=${PORT}|" deploy/.env
@@ -74,13 +74,13 @@ cat <<EOF
  启动完成
 ------------------------------------------------------------
  面板端口：${PORT}
- 访问令牌：${TOKEN}
+ 访问令牌请在 deploy/.env 中查看 PDD_CS_AUTH_TOKEN，登录时在页面输入。
 
  本地电脑先建 SSH 隧道：
    ssh -L ${PORT}:127.0.0.1:${PORT} 用户@服务器
 
  然后浏览器打开：
-   http://127.0.0.1:${PORT}/?token=${TOKEN}
+   http://127.0.0.1:${PORT}/
 
  看日志：
    cd deploy && docker compose logs -f

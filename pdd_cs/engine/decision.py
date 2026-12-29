@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
 from ..config import Config
 from ..constants import (
@@ -41,19 +41,16 @@ from ..constants import (
     RESULT_AUTO_REPLY,
     RESULT_BLACKLISTED,
     RESULT_FILTERED,
-    RESULT_HUMAN_TAKEOVER,
     RESULT_NO_MATCH,
     RESULT_NON_BUSINESS_HOURS,
     RESULT_RISK_PAUSED,
     RESULT_TRANSFER,
-    RISK_DUPLICATE_REPLY,
     RISK_FREQUENCY_LIMIT,
 )
 from ..pdd.message import ChatEvent, CTX_GOODS_INQUIRY, CTX_GOODS_SPEC, CTX_IMAGE, CTX_ORDER_INFO, CTX_SYSTEM, CTX_WITHDRAW
 from ..utils import (
     choose_reply,
     in_business_hours,
-    max_similarity,
     now_beijing,
 )
 from .ai import AIReplyGenerator

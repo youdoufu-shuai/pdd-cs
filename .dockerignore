@@ -8,7 +8,12 @@ data-demo/
 config/secrets/
 config/config.yaml
 config/knowledge/product-catalog.md
-docs/dashboard.png
+docs/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
 tests/
 scripts/
 deploy/
@@ -30,6 +35,10 @@ deploy/
 pdd-login-*
 *登录信息*
 outputs/
+export-*.json
+.pdd-cs.lock
+.pdd-cs-*
+.pdd-backup-*.tmp
 .tmp_pdd_*
 *chrome-profile*/
 chrome-shot*/

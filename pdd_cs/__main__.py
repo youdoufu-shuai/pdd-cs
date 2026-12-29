@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """命令行入口。
 
+    python -m pdd_cs demo                  本地双店铺演示
     python -m pdd_cs init                  初始化配置
     python -m pdd_cs login [--shop ID]     扫码登录并保存 Cookie（多店铺逐个登录）
     python -m pdd_cs run                   启动自动客服（多店铺长连接 + 面板）
     python -m pdd_cs doctor                环境自检（逐店铺检查登录态）
     python -m pdd_cs simulate [...]        决策测试台
     python -m pdd_cs stats [--shop ID]     运营统计
+    python -m pdd_cs backup                在线备份会话数据库
     python -m pdd_cs export                导出聊天记录
     python -m pdd_cs lint [--strict]       话术/知识库合规体检
     python -m pdd_cs qc [--days N]         会话质检（事后抽检）
@@ -21,12 +23,11 @@ import copy
 import json
 import logging
 import logging.handlers
-import os
+import sqlite3
 import shutil
 import signal
 import socket
 import sys
-import time
 import webbrowser
 from pathlib import Path
 
@@ -44,7 +45,6 @@ from .config import (
     ensure_dirs,
 )
 from .engine.service import PDDAutoReplyService
-from .engine.qc import QCScanner
 from .pdd.api import PDDClient, PDDSessionExpired
 from .pdd.auth import CookieBundle, CookieError, CookieStore, cookie_age_hours
 from .chrome_setup import ChromeInstallError, install_chrome, install_supported
@@ -55,6 +55,7 @@ from .pdd.cdp_login import (
     save_cookie_text,
 )
 from .rules_io import RULE_TYPES, export_csv, import_csv
+from .run_lock import RunLockError, exclusive_run
 from .server import DashboardServer
 from .utils import now_beijing, truncate
 
@@ -170,6 +171,21 @@ def _scaffold_from_templates(config_dir: Path, *, overwrite: bool = False) -> No
             dest = dest_dir / item.name
             if overwrite or not dest.exists():
                 shutil.copyfile(item, dest)
+
+
+def cmd_demo(args) -> int:
+    from .demo.session import run_demo
+
+    if not 0 <= args.port <= 65535 or args.seconds < 0:
+        print("端口应在 0 到 65535 之间，演示秒数不能小于 0。", file=sys.stderr)
+        return 2
+    try:
+        return asyncio.run(run_demo(args.port, args.seconds, not args.no_browser))
+    except KeyboardInterrupt:
+        return 0
+    except OSError as exc:
+        print(f"无法启动演示，请检查本地端口或使用 --port 0。{exc}", file=sys.stderr)
+        return 1
 
 
 def cmd_init(args) -> int:
@@ -360,17 +376,18 @@ def cmd_setup(args) -> int:
 def _print_welcome() -> None:
     """不带子命令时的新手欢迎页。"""
     print(BANNER)
-    print("第一次使用？按顺序执行下面 5 步即可：")
+    print("第一次使用可先体验两家模拟店铺，无需登录或密钥。")
+    print("  python -m pdd_cs demo")
     print()
-    print("  1) python -m pdd_cs init       # 生成默认配置")
-    print("  2) 编辑 config/config.yaml     # 填店铺、可选填大模型 Key")
-    print("  3) python -m pdd_cs login      # 扫码登录拼多多商家后台")
-    print("  4) python -m pdd_cs doctor     # 自检（有问题会告诉你）")
-    print("  5) python -m pdd_cs run        # 启动（面板 http://127.0.0.1:38617）")
+    print("准备接入自己的店铺")
+    print("  1) python -m pdd_cs init       # 生成默认配置，也可以使用 python -m pdd_cs setup")
+    print("  2) python -m pdd_cs run        # 打开接待工作台，默认 http://127.0.0.1:38617")
+    print("  3) 先检查话术和系统设置，再用决策测试台模拟咨询")
+    print("  4) 在「店铺与登录」完成登录，接入后按配置自动回复")
     print()
-    print("不会配置？运行交互式向导：python -m pdd_cs setup")
-    print("没有店铺想先看效果？运行：python scripts/demo.py")
-    print("全部命令：python -m pdd_cs --help")
+    print("离线检查    python -m pdd_cs doctor --offline")
+    print("数据库备份  python -m pdd_cs backup")
+    print("全部命令    python -m pdd_cs --help")
     print()
 
 
@@ -507,32 +524,35 @@ def cmd_login(args) -> int:
 # ---------------------------------------------------------------------------
 async def _run_service(config: Config, args) -> int:
     service = PDDAutoReplyService(config)
-    dashboard: DashboardServer | None = None
-    await service.start(allow_degraded=True)
-    if not service.workers or service.startup_errors:
-        print("\n⚠️  店铺还没登录或启动失败，但面板已经启动——")
-        print("   请在网页里完成登录与设置：面板 →「店铺与登录」→ 扫码登录 / 粘贴 Cookie")
-        for shop_id, error in service.startup_errors.items():
-            print(f"   · {shop_id}: {error}")
-        print()
-
-    if config.dashboard.enabled and not args.no_dashboard:
-        dashboard = DashboardServer(config, service)
+    dashboard = DashboardServer(config, service) if config.dashboard.enabled and not args.no_dashboard else None
+    try:
+        if dashboard:
+            try:
+                dashboard.bind()
+            except (RuntimeError, OSError) as exc:
+                print(f"❌ 无法启动面板 {config.server.host}:{config.server.port}（{exc}）")
+                print("尚未连接店铺。请检查端口和访问配置。确定无需面板时可使用 --no-dashboard。")
+                return 1
         try:
-            dashboard.start()
+            await service.start(allow_degraded=dashboard is not None)
         except RuntimeError as exc:
-            print(f"❌ 监控面板未启动：{exc}")
-            dashboard = None
-        except OSError as exc:
-            print(
-                f"⚠️  监控面板启动失败：{config.server.host}:{config.server.port} 不可用（{exc}）\n"
-                f"   换个端口即可，例如：PDD_CS_PORT=38618 python -m pdd_cs run"
-                f"（或在 config/config.yaml 改 server.port）"
-            )
-            dashboard = None
+            print(f"❌ 接待服务未启动（{exc}）")
+            return 1
+        if dashboard:
+            dashboard.start()
+        return await _serve_until_stopped(config, args, service, dashboard)
+    finally:
+        if dashboard:
+            await asyncio.to_thread(dashboard.stop)
+        await service.stop()
 
+
+async def _serve_until_stopped(
+    config: Config, args, service: PDDAutoReplyService, dashboard: DashboardServer | None,
+) -> int:
+    if dashboard and (not service.workers or service.startup_errors):
+        print("请在工作台先核对话术和接待设置，再到「店铺与登录」连接店铺。")
     status = service.status()
-    print(BANNER)
     print(f"店铺（{status['shops_count']} 个）：")
     for shop in status["shops"]:
         state = shop["channel"].get("state", shop["state"])
@@ -568,20 +588,19 @@ async def _run_service(config: Config, args) -> int:
         except (NotImplementedError, RuntimeError):
             pass
     try:
+        # 接待告警由 monitor_loop 负责。命令行只做低频提示，避免每秒重查全天汇总。
         while not stop_event.is_set():
-            await asyncio.sleep(1)
-            for shop in service.shops_summary():
-                overdue = shop.get("overdue") or []
-                if overdue:
-                    logger.warning("有 %d 个会话等待超时，详情请查看待处理队列", len(overdue))
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                for worker in service.workers.values():
+                    overdue = worker.sla.overdue()
+                    if overdue:
+                        logger.warning("[%s] %d 个会话等待超时，请查看待处理队列",
+                                       worker.shop_id, len(overdue))
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
-    finally:
-        print("\n正在停止…")
-        if dashboard:
-            dashboard.stop()
-        await service.stop()
-        print("已停止")
+    print("\n正在停止…")
     return 0
 
 
@@ -593,11 +612,18 @@ def cmd_run(args) -> int:
         config.server.port = int(args.port)
         if not (1 <= config.server.port <= 65535):
             raise SystemExit(f"❌ --port 非法：{config.server.port}")
-    setup_logging(config, verbose=args.verbose)
-    _print_config_problems(config)
-    print(BANNER)
     try:
-        return asyncio.run(_run_service(config, args))
+        with exclusive_run(config.data_dir):
+            setup_logging(config, verbose=args.verbose)
+            _print_config_problems(config)
+            print(BANNER)
+            result = asyncio.run(_run_service(config, args))
+            if result == 0:
+                print("已停止")
+            return result
+    except RunLockError as exc:
+        print(f"❌ {exc}")
+        return 1
     except KeyboardInterrupt:
         print("\n已停止")
         return 0
@@ -757,25 +783,22 @@ def cmd_simulate(args) -> int:
     config.dashboard.enabled = False
     service = PDDAutoReplyService(config)
     texts = args.text or ["什么时候发货？", "我要退货", "能便宜点吗", "你好"]
-    shop_name = "(默认店铺)"
-    if args.shop:
-        try:
-            shop_name = config.shop_profile(args.shop).display_name
-        except KeyError:
-            print(f"未找到店铺 {args.shop}")
-            service.store.close()
-            return 2
-    elif len(config.shops) > 1:
-        print(f"多店铺模式，使用第一个店铺；可用 --shop 指定：{'、'.join(p.id for p in config.shops)}")
+    worker = service.worker(args.shop)
+    if worker is None:
+        print("没有可用于模拟的店铺。请检查 --shop 和店铺启用状态。")
+        service.store.close()
+        return 2
+    if not args.shop and len(service.workers) > 1:
+        print(f"使用第一家启用的店铺，可用 --shop 指定其他店铺（{'、'.join(service.shop_ids())}）")
     print(BANNER)
-    print(f"决策测试台 · 店铺：{shop_name}（AI：{'启用' if service.ai.ready else '未启用'}）\n" + "=" * 72)
+    print(f"决策测试台 · 店铺：{worker.shop_display_name}（AI：{'启用' if worker.ai.ready else '未启用'}）\n" + "=" * 72)
     for text in texts:
         result = service.simulate(text, shop_id=args.shop)
         print(f"\n客户：{text}")
         print(f"  → 动作：{result.get('action')}  结果：{result.get('log_result')}")
         print(f"  → 原因：{result.get('reason')}")
-        if result.get("content"):
-            print(f"  → 回复：{truncate(result['content'], 200)}")
+        if result.get("preview"):
+            print(f"  → 首轮回复预览：{truncate(result['preview'], 200)}")
         if result.get("violations"):
             print(f"  → 合规：{', '.join(result['violations'])}")
         if result.get("handoff"):
@@ -825,15 +848,39 @@ def cmd_stats(args) -> int:
     return 0
 
 
+def cmd_backup(args) -> int:
+    from .backup import backup_database
+
+    config = _load_config(args)
+    source = config.data_dir / "pdd_cs.db"
+    target = Path(args.output).expanduser() if args.output else (
+        config.data_dir / "backups" / f"pdd-cs-{now_beijing().strftime('%Y%m%d-%H%M%S')}.sqlite3"
+    )
+    try:
+        backup_database(source, target)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        print(f"备份失败：{exc}", file=sys.stderr)
+        return 1
+    print(f"已生成数据库快照并通过完整性检查：{target}")
+    print("快照包含会话数据，请妥善保管。配置、登录文件和环境变量需单独备份。")
+    return 0
+
+
 def cmd_export(args) -> int:
     config = _load_config(args)
     service = PDDAutoReplyService(config)
     target = Path(args.output) if args.output else (
         config.data_dir / f"export-{now_beijing().strftime('%Y%m%d-%H%M%S')}.json"
     )
-    count = service.store.export(target, days=args.days, shop_id=args.shop)
-    service.store.close()
+    try:
+        count = service.store.export(target.expanduser(), days=args.days, shop_id=args.shop)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        print(f"导出失败：{exc}", file=sys.stderr)
+        return 1
+    finally:
+        service.store.close()
     print(f"✅ 已导出 {count} 条消息到：{target}")
+    print("文件包含会话和订单信息，请勿上传公开仓库。")
     return 0
 
 
@@ -846,7 +893,7 @@ def cmd_lint(args) -> int:
     report = service.lint()
     service.store.close()
     print(BANNER)
-    print(f"话术与知识库合规体检\n" + "=" * 72)
+    print("话术与知识库合规体检\n" + "=" * 72)
     print(f"  检查文件 {report.checked_files} 个，文本 {report.checked_texts} 段")
     if not report.issues:
         print("  ✅ 未发现平台规则风险")
@@ -953,6 +1000,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"pdd-cs {__version__}")
     subparsers = parser.add_subparsers(dest="command")
 
+    demo_parser = subparsers.add_parser("demo", help="本机双店铺演示，无需账号或密钥")
+    demo_parser.add_argument("--port", type=int, default=38619, help="默认 38619，0 自动选择端口")
+    demo_parser.add_argument("--seconds", type=int, default=180, help="持续时间，0 表示直到手动停止")
+    demo_parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    demo_parser.set_defaults(func=cmd_demo)
+
     init_parser = subparsers.add_parser("init", help="初始化配置")
     init_parser.add_argument("--force", action="store_true", help="覆盖已有配置")
     init_parser.set_defaults(func=cmd_init)
@@ -1012,8 +1065,13 @@ def build_parser() -> argparse.ArgumentParser:
     stats_parser.add_argument("--config", help="配置文件路径")
     stats_parser.set_defaults(func=cmd_stats)
 
+    backup_parser = subparsers.add_parser("backup", help="在线备份会话数据库，不覆盖已有文件")
+    backup_parser.add_argument("--output", help="快照文件路径（默认写入数据目录的 backups/）")
+    backup_parser.add_argument("--config", help="配置文件路径")
+    backup_parser.set_defaults(func=cmd_backup)
+
     export_parser = subparsers.add_parser("export", help="导出聊天记录")
-    export_parser.add_argument("--output", help="输出 JSON 路径")
+    export_parser.add_argument("--output", help="输出 JSON 路径，不覆盖已有文件")
     export_parser.add_argument("--days", type=int, default=30, help="导出最近多少天")
     export_parser.add_argument("--shop", help="店铺 id")
     export_parser.add_argument("--config", help="配置文件路径")

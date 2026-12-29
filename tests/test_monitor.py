@@ -2,6 +2,7 @@
 """掉线告警 / 心跳上报 / 严格健康检查测试。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -236,3 +237,30 @@ def test_monitor_config_defaults():
     assert cfg.monitor.heartbeat_url == ""
     assert cfg.alerts.offline_after_seconds >= 30
     assert cfg.alerts.offline_repeat_seconds >= 300
+
+def test_service_heartbeat_uses_summary_without_customer_data(service):
+    server = _CaptureServer()
+    server.start()
+    try:
+        service.config.monitor.heartbeat_url = server.url
+        service.heartbeat = HeartbeatReporter(service.config.monitor)
+        service.store.record_inbound(uid="synthetic-buyer", nickname="匿名用户", role="OTHER",
+                                     context_type="text", content="这是测试问题")
+        asyncio.run(service._maybe_heartbeat(force=True))
+        assert len(server.received) == 1
+        payload = server.received[0]
+        assert payload["today"]["inbound_messages"] == 1
+        assert payload["shops_total"] == 1
+        assert "synthetic-buyer" not in json.dumps(payload)
+        assert "这是测试问题" not in json.dumps(payload, ensure_ascii=False)
+    finally:
+        server.stop()
+
+
+def test_strict_health_detects_unauthorized_connected_channel(service):
+    class NoPermission(_FakeChannel):
+        def status_dict(self):
+            return {**super().status_dict(), "online": False}
+
+    service.default_worker.channel = NoPermission(True)
+    assert service.health()["degraded"] == ["default"]

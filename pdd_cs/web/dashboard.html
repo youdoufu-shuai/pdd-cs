@@ -5,429 +5,152 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>拼多多智能客服 · 运行中心</title>
 <style>
-  :root{
-    --bg:#f2f4f7; --surface:#fff; --surface-2:#f8fafc;
-    --ink:#152238; --ink-2:#3d4d63; --muted:#6b7a90;
-    --line:#e1e6ee; --line-strong:#cbd5e1;
-    --navy:#0f2742; --navy-2:#17395f; --brand:#1d4ed8;
-    --good:#0f7b53; --good-bg:#e8f5ee; --warn:#9a6700; --warn-bg:#fdf6e3;
-    --bad:#b42318; --bad-bg:#fdedec; --info:#1d4ed8; --info-bg:#eef2ff;
-    --radius:6px; --shadow:0 1px 2px rgba(16,24,40,.04);
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0}
-  body{background:var(--bg);color:var(--ink);font:13.5px/1.55 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-  a{color:var(--brand);text-decoration:none}
-  a:hover{text-decoration:underline}
-  .topbar{background:var(--navy);color:#fff;border-bottom:3px solid var(--brand)}
-  .topbar-inner{max-width:1360px;margin:0 auto;padding:0 28px;height:64px;display:flex;align-items:center;gap:16px}
-  .brand{display:flex;align-items:center;gap:12px;min-width:0}
-  .mark{width:34px;height:34px;border-radius:4px;background:#fff;color:var(--navy);display:grid;place-items:center;font-weight:700;font-size:16px;flex:none}
-  .brand h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.5px;white-space:nowrap}
-  .brand .sub{font-size:12px;color:#a9b8cc;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .topbar-right{margin-left:auto;display:flex;align-items:center;gap:10px}
-  .shop-select{background:#17395f;border:1px solid rgba(255,255,255,.22);color:#e6edf6;border-radius:4px;padding:6px 10px;font-size:12.5px;outline:none;max-width:220px}
-  .shop-select option{background:#17395f;color:#e6edf6}
-  .status{display:inline-flex;align-items:center;gap:7px;border:1px solid rgba(255,255,255,.22);border-radius:3px;padding:5px 10px;font-size:12.5px;color:#e6edf6;white-space:nowrap}
-  .dot{width:7px;height:7px;border-radius:50%;background:#94a3b8}
-  .dot.on{background:#34d399}.dot.warn{background:#fbbf24}.dot.err{background:#f87171}
-  .chip{border:1px solid rgba(255,255,255,.18);border-radius:3px;padding:5px 10px;font-size:12.5px;color:#c7d3e3;white-space:nowrap}
-  .clock{font-variant-numeric:tabular-nums;font-size:12.5px;color:#a9b8cc;letter-spacing:.4px}
-  .logout{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#dbe6f5;
-    border-radius:6px;padding:4px 11px;font-size:12px;cursor:pointer;transition:all .15s;white-space:nowrap}
-  .logout:hover{background:rgba(248,113,113,.18);border-color:rgba(248,113,113,.5);color:#fecdd3}
-  main{max-width:1360px;margin:0 auto;padding:24px 28px 40px}
-  .section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 12px}
-  .section-head h2{font-size:15px;font-weight:600;margin:0;letter-spacing:.4px}
-  .section-head .hint{color:var(--muted);font-size:12.5px}
-  .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:18px}
-  .kpi{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:13px 16px;box-shadow:var(--shadow)}
-  .kpi .label{color:var(--muted);font-size:12px;letter-spacing:.6px;text-transform:uppercase}
-  .kpi .value{font-size:24px;font-weight:600;margin-top:5px;font-variant-numeric:tabular-nums;line-height:1.2}
-  .kpi .foot{color:var(--muted);font-size:12px;margin-top:3px}
-  .grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(320px,1fr);gap:16px}
-  .col-main,.col-side{display:flex;flex-direction:column;gap:16px;min-width:0}
-  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
-  .card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:11px 16px;border-bottom:1px solid var(--line);background:var(--surface-2)}
-  .card-head h3{font-size:13px;font-weight:600;margin:0;letter-spacing:.4px}
-  .card-head .meta{color:var(--muted);font-size:11.5px}
-  .table{width:100%}
-  .thead,.tr{display:grid;align-items:center;gap:10px;padding:8px 16px}
-  .thead{color:var(--muted);font-size:11.5px;letter-spacing:.5px;text-transform:uppercase;border-bottom:1px solid var(--line);background:#fbfcfe;padding-top:7px;padding-bottom:7px}
-  .tr{border-bottom:1px solid #eef2f7}
-  .tr:last-child{border-bottom:none}
-  .tr:hover{background:#fafcff}
-  .tr.clickable{cursor:pointer}
-  .num{text-align:right;font-variant-numeric:tabular-nums}
-  .mono{font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--ink-2)}
-  .cell-main{min-width:0}
-  .cell-main .name{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .cell-main .sub{color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .empty{padding:24px 16px;text-align:center;color:var(--muted);font-size:12.5px}
-  .tag{display:inline-block;font-size:11.5px;line-height:18px;padding:0 7px;border-radius:3px;border:1px solid transparent;white-space:nowrap}
-  .tag.good{color:var(--good);background:var(--good-bg);border-color:#c9e7d8}
-  .tag.warn{color:var(--warn);background:var(--warn-bg);border-color:#f0e2b6}
-  .tag.bad{color:var(--bad);background:var(--bad-bg);border-color:#f3cfcb}
-  .tag.neutral{color:var(--ink-2);background:#eef2f7;border-color:#dde4ee}
-  .tag.info{color:var(--info);background:var(--info-bg);border-color:#dbe4ff}
-  dl.dl{margin:0;padding:5px 16px 9px}
-  dl.dl .row{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;padding:6px 0;border-bottom:1px dashed #eef2f7;font-size:12.5px}
-  dl.dl .row:last-child{border-bottom:none}
-  dl.dl dt{color:var(--muted)}
-  dl.dl dd{margin:0;color:var(--ink-2);word-break:break-word}
-  .search-row{display:flex;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line);background:#fbfcfe}
-  input[type=text]{flex:1;min-width:0;border:1px solid var(--line-strong);border-radius:4px;padding:7px 10px;font-size:12.5px;color:var(--ink);outline:none;background:#fff}
-  input[type=text]:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(29,78,216,.08)}
-  button{border:1px solid var(--navy);background:var(--navy);color:#fff;border-radius:4px;padding:7px 14px;font-size:12.5px;cursor:pointer;white-space:nowrap}
-  button:hover{background:var(--navy-2)}
-  button.ghost{background:#fff;color:var(--ink-2);border-color:var(--line-strong)}
-  button.ghost:hover{background:#f1f5f9}
-  .sim-row{display:flex;gap:8px;padding:12px 16px 8px}
-  .sim-examples{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:0 16px 10px}
-  .sim-examples .meta{font-size:11.5px;color:var(--muted)}
-  .sim-chip{padding:3px 8px;font-size:11.5px;line-height:18px;border-color:var(--line-strong);color:var(--ink-2);background:#f8fafc}
-  .sim-chip:hover{background:#eef4ff;border-color:#b9cdf7;color:var(--brand)}
-  .sim-result{display:flex;flex-direction:column;gap:10px;padding:0 16px 14px}
-  .sim-top{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-  .sim-action{font-size:12px;font-weight:600;line-height:22px;padding:0 9px;border-radius:4px;border:1px solid transparent}
-  .sim-action.good{color:var(--good);background:var(--good-bg);border-color:#c9e7d8}
-  .sim-action.warn{color:var(--warn);background:var(--warn-bg);border-color:#f0e2b6}
-  .sim-action.bad{color:var(--bad);background:var(--bad-bg);border-color:#f3cfcb}
-  .sim-action.info{color:var(--info);background:var(--info-bg);border-color:#dbe4ff}
-  .sim-action.neutral{color:var(--ink-2);background:#eef2f7;border-color:#dde4ee}
-  .sim-block{border:1px solid var(--line);border-radius:6px;background:#fbfcfe;padding:10px 12px}
-  .sim-block .label{font-size:11px;color:var(--muted);letter-spacing:.4px;margin-bottom:5px}
-  .sim-content{font-size:13px;line-height:1.7;color:var(--ink);white-space:pre-wrap;word-break:break-word}
-  .sim-kv{display:grid;grid-template-columns:82px minmax(0,1fr);gap:6px 10px;font-size:12.5px;line-height:1.6}
-  .sim-kv dt{color:var(--muted)}
-  .sim-kv dd{margin:0;color:var(--ink-2);word-break:break-word}
-  .sim-raw{margin-top:2px}
-  .sim-raw summary{cursor:pointer;color:var(--muted);font-size:12px;padding:2px 0}
-  .sim-raw summary:hover{color:var(--brand)}
-  .sim-raw pre{margin:6px 0 0;padding:10px 12px;background:#f6f8fb;border:1px solid var(--line);border-radius:5px;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--ink-2);max-height:300px;overflow:auto}
-  pre{margin:0;padding:0 16px 14px;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--ink-2);max-height:260px;overflow:auto}
-  .note{padding:13px 16px;color:var(--muted);font-size:12px;line-height:1.7}
-  .note strong{color:var(--ink-2);font-weight:600}
-  .bars{display:flex;align-items:flex-end;gap:4px;height:86px;padding:14px 16px 18px;overflow-x:auto}
-  .bar{flex:0 0 16px;width:16px;background:#c7d5f7;border-radius:2px 2px 0 0;min-height:3px;position:relative}
-  .bar>span{position:absolute;bottom:-16px;left:0;right:0;text-align:center;font-size:9px;color:var(--muted)}
-  .rank{display:flex;justify-content:space-between;gap:8px;padding:6px 16px;font-size:12.5px;border-bottom:1px dashed #eef2f7}
-  .rank:last-child{border-bottom:none}
-  .rank .r{color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .rank .n{color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
-  .mini-title{padding:10px 16px 2px;font-size:11.5px;color:var(--muted);letter-spacing:.5px;text-transform:uppercase}
-  .msg-list{max-height:280px;overflow:auto;padding:6px 16px 10px}
-  .msg{display:grid;grid-template-columns:74px 40px minmax(0,1fr);gap:8px;padding:6px 0;border-bottom:1px dashed #eef2f7;font-size:12.5px}
-  .msg:last-child{border-bottom:none}
-  .msg .t{color:var(--muted);font-variant-numeric:tabular-nums}
-  .msg .d{color:var(--muted)}
-  .msg .c{color:var(--ink-2);word-break:break-word}
-  .msg.out .c{color:#1f3a5f}
-  footer{max-width:1360px;margin:0 auto;padding:0 28px 28px;color:var(--muted);font-size:12px;display:flex;gap:16px;flex-wrap:wrap}
-  footer .sep{color:var(--line-strong)}
-  @media (max-width:1180px){.kpis{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:1fr}}
-  @media (max-width:680px){
-    .topbar-inner{padding:10px 16px;height:auto;flex-wrap:wrap}
-    main{padding:16px 16px 30px}
-    .kpis{grid-template-columns:repeat(2,1fr)}
-    footer{padding:0 16px 24px}
-  }
-
-  /* ================= 商务多彩主题（v1.3） ================= */
-  :root{
-    --c-blue:#2563eb; --c-blue-soft:#eff6ff;
-    --c-teal:#0d9488; --c-teal-soft:#f0fdfa;
-    --c-amber:#d97706; --c-amber-soft:#fffbeb;
-    --c-rose:#e11d48; --c-rose-soft:#fff1f2;
-    --c-violet:#7c3aed; --c-violet-soft:#f5f3ff;
-    --c-green:#059669; --c-green-soft:#ecfdf5;
-    --c-indigo:#4f46e5; --c-indigo-soft:#eef2ff;
-  }
-  body{
-    background:
-      radial-gradient(1100px 380px at 88% -8%, #e7efff 0%, rgba(231,239,255,0) 62%),
-      radial-gradient(900px 320px at 2% -12%, #e6fbf7 0%, rgba(230,251,247,0) 60%),
-      var(--bg);
-  }
-  .topbar{background:linear-gradient(120deg,#0b1f38 0%,#123157 46%,#1d4ed8 165%);border-bottom:none}
-  .topbar::after{content:"";display:block;height:4px;background:linear-gradient(90deg,#2563eb 0%,#0d9488 34%,#d97706 66%,#e11d48 100%)}
-  .mark{background:linear-gradient(135deg,#ffffff 0%,#dce9ff 100%)}
-  .section-head h2{position:relative;padding-left:12px}
-  .section-head h2::before{content:"";position:absolute;left:0;top:3px;bottom:3px;width:4px;border-radius:2px;background:linear-gradient(180deg,#2563eb,#0d9488)}
-  .kpi{position:relative;border-top:3px solid var(--accent,#2563eb);padding-top:14px}
-  .kpi .ico{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--accent-soft,#eff6ff);color:var(--accent,#2563eb);margin-bottom:9px}
-  .kpi .ico svg{width:16px;height:16px}
-  .kpi.kpi-blue{--accent:#2563eb;--accent-soft:#eff6ff}
-  .kpi.kpi-teal{--accent:#0d9488;--accent-soft:#f0fdfa}
-  .kpi.kpi-amber{--accent:#d97706;--accent-soft:#fffbeb}
-  .kpi.kpi-green{--accent:#059669;--accent-soft:#ecfdf5}
-  .kpi.kpi-violet{--accent:#7c3aed;--accent-soft:#f5f3ff}
-  .kpi.kpi-rose{--accent:#e11d48;--accent-soft:#fff1f2}
-  .kpi .value{color:var(--accent,#152238)}
-  .card[data-tone] .card-head h3::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--tone,#2563eb);margin-right:8px;vertical-align:1px}
-  .card[data-tone="blue"]{--tone:#2563eb}
-  .card[data-tone="teal"]{--tone:#0d9488}
-  .card[data-tone="amber"]{--tone:#d97706}
-  .card[data-tone="rose"]{--tone:#e11d48}
-  .card[data-tone="violet"]{--tone:#7c3aed}
-  .card[data-tone="green"]{--tone:#059669}
-  .card[data-tone="indigo"]{--tone:#4f46e5}
-  .card-head{background:linear-gradient(180deg,#f8fafc 0%,#ffffff 100%)}
-  .shop-pill{display:inline-block;font-size:11.5px;line-height:18px;padding:0 8px;border-radius:999px;border:1px solid;white-space:nowrap}
-  .guide-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:14px 16px 6px}
-  .guide-step{border:1px solid var(--line);border-left:3px solid var(--step,#2563eb);border-radius:8px;padding:11px 13px;background:#fff}
-  .guide-step .n{font-weight:600;font-size:12.5px;color:var(--step,#2563eb);letter-spacing:.3px}
-  .guide-step .desc{color:var(--muted);font-size:11.5px;margin:4px 0 8px;line-height:1.55}
-  .guide-step .cmd{display:block;font-family:ui-monospace,Consolas,monospace;font-size:11px;background:#f6f8fc;border:1px solid #e6ecf5;border-radius:4px;padding:4px 6px;color:#1f3a5f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .guide-status{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;margin-top:8px;background:#f1f5f9;color:var(--muted)}
-  .guide-status.ok{background:#ecfdf5;color:#047857}
-  .guide-status.todo{background:#fff7ed;color:#b45309}
-  .guide-actions{display:flex;gap:8px;padding:10px 16px 14px;flex-wrap:wrap;align-items:center}
-  .readiness{display:flex;align-items:flex-start;gap:12px;border:1px solid var(--line);
-    border-radius:12px;padding:14px 16px;margin-bottom:16px;background:#fff}
-  .readiness .ico{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;
-    font-weight:700;font-size:15px;flex:none}
-  .readiness .body{flex:1;min-width:0}
-  .readiness .body strong{display:block;font-size:14px;margin-bottom:4px;color:var(--ink)}
-  .readiness .body div{font-size:12.5px;color:var(--muted);line-height:1.75}
-  .readiness .actions{display:flex;gap:8px;flex-wrap:wrap;flex:none;align-items:center}
-  .readiness.ok{background:#f0fdf9;border-color:#99f6e4}
-  .readiness.ok .ico{background:#ccfbf1;color:#0f766e}
-  .readiness.warn{background:#fffbeb;border-color:#fde68a}
-  .readiness.warn .ico{background:#fef3c7;color:#b45309}
-  .readiness.bad{background:#fff1f2;border-color:#fecdd3}
-  .readiness.bad .ico{background:#ffe4e6;color:#be123c}
-  details.advanced{border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:16px;overflow:hidden}
-  details.advanced>summary{cursor:pointer;padding:12px 16px;font-size:13px;font-weight:600;color:var(--muted);
-    list-style:none;display:flex;align-items:center;gap:8px;user-select:none}
-  details.advanced>summary::-webkit-details-marker{display:none}
-  details.advanced>summary:before{content:'▸';font-size:12px;color:#94a3b8}
-  details.advanced[open]>summary:before{content:'▾'}
-  details.advanced>summary:hover{background:#f8fafc}
-  details.advanced .card{border:0;border-radius:0;box-shadow:none;margin:0}
-  details.advanced .card+.card{border-top:1px solid var(--line)}
-  .bar{background:linear-gradient(180deg,#60a5fa,#2563eb)}
-  .bar:nth-child(3n+2){background:linear-gradient(180deg,#5eead4,#0d9488)}
-  .bar:nth-child(3n+3){background:linear-gradient(180deg,#c4b5fd,#7c3aed)}
-  .rank .rd{width:7px;height:7px;border-radius:50%;background:var(--dot,#2563eb);display:inline-block;margin-right:7px;vertical-align:1px}
-  button{background:linear-gradient(135deg,#1e40af,#2563eb);border-color:#1e40af}
-  button:hover{background:linear-gradient(135deg,#1d4ed8,#3b82f6)}
-  button.ghost{background:#fff;color:var(--ink-2);border-color:var(--line-strong)}
-  button.ghost:hover{background:#f1f5f9}
-  .status .dot.on{box-shadow:0 0 0 3px rgba(52,211,153,.18)}
-  @media (max-width:900px){.guide-steps{grid-template-columns:1fr}}
-
-
-  /* ================= 网页设置中心（v1.4） ================= */
-  .tabs{max-width:1360px;margin:0 auto;padding:10px 28px 0;display:flex;gap:8px;flex-wrap:wrap}
-  .tab{border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);border-radius:999px;
-       padding:7px 18px;font-size:13px;cursor:pointer;transition:all .15s;box-shadow:none}
-  .tab:hover{background:#f1f5f9}
-  .tab.active{background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;border-color:#1e40af;
-              box-shadow:0 2px 6px rgba(37,99,235,.25)}
-  .view{display:none}
-  .view.active{display:block}
-  .setup-banner{display:flex;align-items:center;gap:14px;background:linear-gradient(90deg,#fff7ed,#fffbeb);
-    border:1px solid #fde68a;border-left:4px solid #d97706;border-radius:8px;padding:12px 16px;margin-bottom:16px;flex-wrap:wrap}
-  .setup-banner .txt{flex:1;min-width:240px;color:#92400e;font-size:13px}
-  .setup-banner .txt strong{color:#78350f}
-  .small{padding:4px 12px;font-size:12px;border-radius:6px}
-  .btn-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .shop-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;padding:14px 16px}
-  .shop-card{border:1px solid var(--line);border-radius:10px;padding:14px;background:#fff;position:relative}
-  .shop-card.logged{border-left:4px solid #059669}
-  .shop-card.offline{border-left:4px solid #e11d48}
-  .shop-card.disabled{opacity:.62}
-  .shop-card .row1{display:flex;align-items:center;justify-content:space-between;gap:8px}
-  .shop-card h4{margin:0;font-size:14px}
-  .shop-card .sid{color:var(--muted);font-size:11.5px;margin-top:2px}
-  .shop-card .meta{margin-top:10px;font-size:12px;color:var(--muted);line-height:1.8}
-  .shop-card .actions{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
-  .form-grid{padding:14px 16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-  .form-grid .full{grid-column:1/-1}
-  .field{display:block}
-  .field>span{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
-  input[type=text],input[type=password],input[type=number],select,textarea{
-    width:100%;border:1px solid var(--line-strong);border-radius:6px;padding:8px 10px;
-    font-size:12.5px;color:var(--ink);background:#fff;outline:none;font-family:inherit}
-  input:focus,select:focus,textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.08)}
-  textarea{resize:vertical;line-height:1.7}
-  .switch{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2);cursor:pointer}
-  .switch input{width:auto;accent-color:#2563eb}
-  .settings-section{padding:4px 16px 14px}
-  .settings-section h4{margin:12px 0 10px;font-size:13px;display:flex;align-items:center;gap:8px}
-  .settings-section h4::before{content:"";width:7px;height:7px;border-radius:2px;background:var(--tone,#2563eb)}
-  .toast{position:fixed;right:24px;bottom:24px;z-index:99;background:#0f2742;color:#fff;border-radius:8px;
-    padding:11px 16px;font-size:13px;box-shadow:0 8px 24px rgba(15,39,66,.28);max-width:420px;
-    opacity:0;transform:translateY(10px);transition:all .2s;pointer-events:none}
-  .toast.show{opacity:1;transform:translateY(0)}
-  .toast.err{background:#9f1239}
-  .toast.ok{background:#065f46}
-  .modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;place-items:center;z-index:80;padding:20px}
-  .modal-mask.show{display:grid}
-  .modal{background:#fff;border-radius:12px;width:min(620px,100%);max-height:86vh;overflow:auto;box-shadow:0 20px 50px rgba(15,23,42,.3)}
-  .modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line)}
-  .modal-head h3{margin:0;font-size:14px}
-  .modal-body{padding:16px 18px}
-  .modal-body p{font-size:12.5px;color:var(--muted);line-height:1.7}
-  .modal-foot{padding:12px 18px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px}
-  .login-step{display:flex;gap:10px;align-items:flex-start;padding:8px 0;font-size:12.5px}
-  .login-step .dot2{width:9px;height:9px;border-radius:50%;margin-top:4px;background:#cbd5e1;flex:none}
-  .login-step.active .dot2{background:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
-  .login-step.done .dot2{background:#059669}
-  .login-step.fail .dot2{background:#e11d48}
-  .qr-wrap{text-align:center;padding:6px 0 4px}
-  .qr-wrap img{display:none;width:min(280px,72vw);border:1px solid var(--line);border-radius:10px;
-    background:#fff;padding:8px;box-shadow:0 6px 18px rgba(15,39,66,.08)}
-  .qr-tip{font-size:12px;color:var(--muted);line-height:1.7;text-align:center}
-  .kw-table{width:100%;border-collapse:collapse;font-size:12.5px}
-  .kw-table th,.kw-table td{border-bottom:1px solid #eef2f7;padding:8px;text-align:left;vertical-align:top}
-  .kw-table th{color:var(--muted);font-size:11.5px;font-weight:500;background:#fbfcfe}
-  .kw-table input{padding:6px 8px;font-size:12.5px}
-  .kw-list{max-height:420px;overflow:auto;padding:0 16px 14px}
-  .file-list{padding:4px 16px 14px}
-  .file-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed #eef2f7;font-size:12.5px}
-  .file-item:last-child{border-bottom:none}
-  .file-item.active{color:#1d4ed8;font-weight:600}
-  .help-list{font-size:12.5px;color:var(--muted);line-height:1.9;padding:4px 16px 14px}
-  .help-list b{color:var(--ink-2)}
-  .status-line{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);padding:0 16px 12px}
-  .login-code{width:100%;font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:11.5px;
-    line-height:1.65;word-break:break-all;background:#f8fafc;color:#334155}
-  .migration-steps{margin:4px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted);line-height:1.9}
-  .migration-steps b{color:var(--ink-2)}
-  .migration-steps li{margin:3px 0}
-  .style-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px;margin:14px 16px 0}
-  .style-tile{border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fff;
-    cursor:pointer;text-align:left;transition:all .15s;font-family:inherit}
-  .style-tile:hover{border-color:#bfdbfe;background:#f8fbff}
-  .style-tile.active{border-color:#2563eb;background:linear-gradient(180deg,#f5f9ff,#fff);
-    box-shadow:0 0 0 3px rgba(37,99,235,.10)}
-  .style-tile .name{font-size:13px;font-weight:650;display:flex;align-items:center;gap:6px;color:var(--ink)}
-  .style-tile .dot3{width:7px;height:7px;border-radius:50%;flex:none}
-  .style-tile .desc{font-size:11.5px;color:var(--muted);line-height:1.6;margin-top:5px}
-  .style-preview{white-space:pre-wrap;max-height:260px;overflow:auto;background:#f8fafc;
-    border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:11.5px;
-    line-height:1.75;color:#334155;font-family:ui-monospace,Consolas,"Courier New",monospace}
-  @media (max-width:900px){.form-grid{grid-template-columns:1fr}.tabs{padding:10px 16px 0}}
-
+{{admin.css}}
+{{dashboard.css}}
 </style>
 </head>
 <body>
-
-<header class="topbar">
-  <div class="topbar-inner">
-    <div class="brand">
-      <div class="mark">拼</div>
-      <div style="min-width:0">
-        <h1>拼多多智能客服 · 运行中心</h1>
-        <div class="sub" id="shop">正在加载…</div>
-      </div>
-    </div>
-    <div class="topbar-right">
-      <select class="shop-select" id="shop-select" title="切换店铺">
-        <option value="all">全部店铺</option>
-      </select>
-      <div class="status"><span class="dot" id="conn-dot"></span><span id="conn-text">连接中</span></div>
-      <div class="chip" id="llm-pill">AI 未启用</div>
-      <div class="clock" id="clock">--:--:--</div>
-      <button class="logout" id="logout-btn" title="退出登录">退出</button>
-    </div>
+<aside class="rail" id="rail">
+  <div class="identity">
+    <svg viewBox="0 0 40 40" aria-hidden="true">
+      <path d="M7 3h24a6 6 0 0 1 6 6v17a6 6 0 0 1-6 6H18l-9 6v-6H7a5 5 0 0 1-5-5V8a5 5 0 0 1 5-5" fill="#9eedc7"/>
+      <path d="M11 15v3m9-3v3m9-3v3M14 23c3 3 9 3 12 0" stroke="#123938" stroke-width="3" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div><strong>PDD<span>·</span>CS</strong><small>拼多多智能客服</small></div>
+    <button class="plain mobile-only" id="hide-menu" aria-label="关闭导航" data-icon="close"></button>
   </div>
-</header>
-
-<nav class="tabs" id="tabs">
-  <button class="tab active" data-view="overview">运营概览</button>
-  <button class="tab" data-view="shops">店铺与登录</button>
-  <button class="tab" data-view="settings">系统设置</button>
-  <button class="tab" data-view="content">话术与知识库</button>
-</nav>
-
+  <nav id="tabs" aria-label="工作台导航">
+    <div class="nav-label">接待与运营</div>
+    <button class="tab active" data-view="overview" data-icon="inbox">接待工作台<span class="nav-count" id="nav-count" hidden></span></button>
+    <button class="tab" data-view="insights" data-icon="graph">运营洞察</button>
+    <button class="tab" data-view="testing" data-icon="flask">决策测试台</button>
+    <div class="nav-label">管理与配置</div>
+    <button class="tab" data-view="shops" data-icon="store">店铺与登录</button>
+    <button class="tab" data-view="content" data-icon="book">话术与知识库</button>
+    <button class="tab" data-view="settings" data-icon="settings">系统设置</button>
+  </nav>
+  <div class="rail-bottom">
+    <button class="service-link" id="status-link" title="查看运行状态">
+      <span><i class="dot" id="conn-dot"></i><span id="conn-text">连接中</span></span>
+      <small id="llm-pill">正在获取配置</small>
+    </button>
+    <div class="rail-version"><span>运行中心</span><span>v{{VERSION}}</span></div>
+  </div>
+</aside>
+<button class="scrim" id="close-menu" aria-label="收起导航" hidden></button>
 <main>
-  <div id="setup-banner" class="setup-banner" style="display:none">
-    <div class="txt"><strong>还没有登录店铺。</strong> 小白也能完成：在网页里扫码登录，或粘贴 Cookie，保存后自动生效。</div>
-    <button class="small" id="banner-login-btn">去登录店铺</button>
-  </div>
-  <div id="view-overview" class="view active">
-  <div class="section-head">
-    <h2>运营概览</h2>
-    <span class="hint">数据每 <b id="refresh">5</b> 秒自动刷新 · HTTPS 安全访问</span>
-  </div>
-  <div id="readiness" class="readiness" style="display:none">
-    <div class="ico" id="readiness-ico">!</div>
-    <div class="body"><strong id="readiness-title"></strong><div id="readiness-text"></div></div>
-    <div class="actions" id="readiness-actions"></div>
-  </div>
-  <div class="kpis" id="kpis"></div>
-
-  <section class="card" id="guide-card" data-tone="blue" style="margin-bottom:16px">
-    <div class="card-head"><h3>新手引导 · 三步开始接待</h3><span class="meta" id="guide-meta">照着做即可，无需懂代码</span></div>
-    <div class="guide-steps">
-      <div class="guide-step" style="--step:#2563eb">
-        <div class="n">① 登录店铺</div>
-        <div class="desc">用手机扫码登录拼多多商家后台，程序自动保存登录态。</div>
-        <code class="cmd" id="guide-login-cmd">前往「店铺与登录」点扫码登录</code>
-        <span class="guide-status todo" id="guide-login">等待登录</span>
+  <header class="desk-head">
+    <div class="heading">
+      <button class="plain mobile-only" aria-controls="rail" aria-expanded="false" id="show-menu" data-icon="menu" aria-label="打开导航"></button>
+      <h1 id="desk-title">接待工作台</h1>
+      <span class="demo-flag" id="demo" title="数据来自本机模拟店铺，退出演示即清理" hidden><span>模拟</span>演示</span>
+    </div>
+    <div class="controls">
+      <span class="sync-note" id="sync-note" title="自动刷新"><span id="clock">同步中</span></span>
+      <button id="refresh-now" class="tool" title="刷新当前视图" aria-label="刷新当前视图" data-icon="refresh"></button>
+      <div class="scope" id="scope" data-icon="store">
+        <select class="shop-select" id="shop-select" aria-label="切换店铺"><option value="all">全部店铺</option></select>
       </div>
-      <div class="guide-step" style="--step:#0d9488">
-        <div class="n">② 检查配置</div>
-        <div class="desc">AI Key、默认回复、营业时间、告警全部在网页里改，保存即生效。</div>
-        <code class="cmd" id="guide-config-cmd">前往「系统设置」填写 AI Key</code>
-        <span class="guide-status warn" id="guide-config">待配置 AI</span>
+      <button class="tool" id="logout-btn" title="退出登录" aria-label="退出登录" data-icon="logout" hidden></button>
+    </div>
+  </header>
+  <div id="demo-notice" role="note" hidden>当前为演示环境。店铺登录、保存设置和外部连接已关闭，请勿填写真实凭据。</div>
+  <div class="pending-error" id="load-error" role="alert" hidden></div>
+  <div id="view-overview" class="view active" aria-label="接待工作台">
+    <div id="readiness" class="readiness" style="display:none">
+      <div class="ico" id="readiness-ico">!</div>
+      <div class="body"><strong id="readiness-title"></strong><div id="readiness-text"></div></div>
+      <div class="actions" id="readiness-actions"></div>
+    </div>
+    <section class="card" id="guide-card" aria-labelledby="guide-title" hidden>
+      <div class="card-head">
+        <h3 id="guide-title">第一次接待前</h3>
+        <span class="meta" id="guide-meta">接入后会按配置自动回复</span>
       </div>
-      <div class="guide-step" style="--step:#d97706">
-        <div class="n">③ 开启接待</div>
-        <div class="desc">程序保持运行即可，面板实时显示会话、风控与质检。</div>
-        <code class="cmd">保持程序运行，面板自动刷新</code>
-        <span class="guide-status todo" id="guide-run">未启动</span>
+      <div class="guide-steps">
+        <div class="guide-step">
+          <h4>01　准备话术</h4>
+          <p>把示例内容换成店铺实际的发货、退换货和售后规则。</p>
+          <button class="ghost small" id="guide-style-btn">编辑话术</button>
+        </div>
+        <div class="guide-step">
+          <h4>02　模拟咨询</h4>
+          <p>试试「什么时候发货」和「我要退货」，检查回复和转人工条件。</p>
+          <button class="ghost small" id="guide-tips-btn">打开测试台</button>
+        </div>
+        <div class="guide-step">
+          <h4>03　连接店铺</h4>
+          <p>确认客服权限和人工值班安排后再登录。接入后请保持服务运行。</p>
+          <button class="ghost small" id="copy-login-btn">去登录店铺</button>
+        </div>
+      </div>
+    </section>
+    <div class="kpis" id="kpis" aria-label="今日概览"></div>
+    <div class="board">
+      <section id="queue-card" class="card desk-card" aria-label="待处理队列与会话监控">
+        <div class="queue-head">
+          <div class="mode-group">
+            <button class="queue-mode" id="mode-pending" aria-pressed="true">待处理<span id="pending-count">0</span></button>
+            <button class="queue-mode" id="mode-recent" aria-pressed="false">全部会话</button>
+          </div>
+          <button id="open-search" class="plain search-toggle" title="搜索全部会话（/）" data-icon="search">搜索</button>
+        </div>
+        <div id="queue-filters" class="filters" aria-label="筛选待处理会话"></div>
+        <form class="desk-search" id="search-form" hidden>
+          <div data-icon="search"><input id="conv-search" type="search" maxlength="200" autocomplete="off" aria-label="搜索客户、消息或订单号" placeholder="搜索昵称、UID、消息或订单号"/></div>
+          <button id="conv-search-btn" type="submit">搜索</button>
+          <button id="conv-reset-btn" type="button" class="ghost">清空</button>
+        </form>
+        <div id="case-list" aria-label="会话列表"><div class="empty">正在加载会话…</div></div>
+        <div class="pager"><span id="case-count" aria-live="polite"></span>
+          <div><button id="page-prev" class="plain" title="上一页" data-icon="left" aria-label="上一页" disabled></button>
+          <span id="page-number">1</span>
+          <button id="page-next" class="plain" title="下一页" data-icon="right" aria-label="下一页" disabled></button></div>
+        </div>
+      </section>
+      <div class="side-stack">
+        <section class="card desk-card trend" aria-label="进线与回复趋势">
+          <div class="mini-head"><h2>接待趋势</h2>
+            <select id="trend-range" class="range" aria-label="趋势时间范围">
+              <option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30">近 30 天</option>
+            </select>
+          </div>
+          <div id="trend-legend" class="trend-legend"></div>
+          <div class="plot-wrap" id="trend-plot" tabindex="0" role="group" aria-label="按左右方向键查看每日数据"></div>
+          <div class="chart-foot"><span id="trend-summary" aria-live="polite">北京时间 · 含今天</span>
+            <button class="plain" data-icon="download" id="export-stats" title="导出每日汇总，不含聊天内容" disabled>导出</button>
+          </div>
+        </section>
+        <section class="card desk-card shop-list" id="shops-card">
+          <div class="mini-head"><h2>店铺状态</h2><button class="plain" id="all-shops">管理店铺<span data-icon="right"></span></button></div>
+          <div id="shops"></div>
+          <div id="shop" class="shop-hint"></div>
+        </section>
       </div>
     </div>
-    <div class="guide-actions">
-      <button class="ghost" id="copy-login-btn">复制登录命令</button>
-      <button class="ghost" id="guide-style-btn">一键适配 AI 客服风格</button>
-      <button class="ghost" id="guide-tips-btn">查看使用提示</button>
-      <span class="meta" id="guide-demo-hint">没有店铺？可以先用演示模式体验：<b>python scripts/demo.py</b></span>
+  </div>
+  <div id="view-insights" class="view">
+    <div class="review-controls"><p id="insight-range">接待复盘</p>
+      <button class="ghost" id="rescan" data-icon="refresh">重新质检</button>
     </div>
-  </section>
-
-  <section class="card" id="shops-card" data-tone="teal" style="margin-bottom:16px;display:none">
-    <div class="card-head"><h3>店铺状态</h3><span class="meta">多店铺统一接待</span></div>
-    <div class="table" id="shops"></div>
-  </section>
-
-  <div class="grid">
-    <div class="col-main">
-      <section class="card" data-tone="amber">
-        <div class="card-head"><h3>待处理队列</h3><span class="meta" id="pending-meta">超时未回 / 转接失败 / 人工接管</span></div>
-        <div class="table" id="pending"></div>
-      </section>
-
-      <section class="card" data-tone="blue">
-        <div class="card-head"><h3>会话监控</h3><span class="meta" id="conv-meta"></span></div>
-        <div class="search-row">
-          <input type="text" id="conv-search" placeholder="搜索客户昵称 / uid / 消息内容 / 订单号"/>
-          <button class="ghost" id="conv-search-btn">搜索</button>
-          <button class="ghost" id="conv-reset-btn">重置</button>
-        </div>
-        <div class="table" id="conversations"></div>
-      </section>
-
-      <section class="card" id="detail-card" data-tone="violet" style="display:none">
-        <div class="card-head"><h3 id="detail-title">会话详情</h3><span class="meta" id="detail-meta"></span>
-          <button class="ghost small" id="resume-ai-btn" style="margin-left:auto">恢复 AI 接管</button>
-        </div>
-        <div class="msg-list" id="detail-messages"></div>
-      </section>
-
-      <details class="advanced">
-      <summary>高级：风控事件与决策测试台</summary>
-      <section class="card" data-tone="rose">
-        <div class="card-head"><h3>风控与合规事件</h3><span class="meta">发送前拦截 / 改写 / 转接情况</span></div>
-        <div class="table" id="risk"></div>
-      </section>
-
-      <section class="card" data-tone="indigo">
-        <div class="card-head"><h3>决策测试台</h3><span class="meta">试运行，不会发送消息</span></div>
+    <div class="review">
+      <div class="col-main">
+        <section class="card" data-tone="blue"><div class="card-head"><h3>近 24 小时进线</h3><span class="meta"><span id="hourly-summary">按北京时间统计</span></span></div><div class="bars" id="hourly"></div></section>
+        <section class="card"><div class="card-head"><h3>会话质检</h3><span class="meta" id="qc-meta"></span></div><div class="table" id="qc"></div></section>
+        <section class="card"><div class="card-head"><h3>风控与合规事件</h3><span class="meta">最近 10 条</span></div><div class="table" id="risk"></div></section>
+      </div>
+      <aside class="col-side">
+        <section class="card"><div class="card-head"><h3>转人工原因</h3></div><div class="ranking" id="transfer-reasons"></div></section>
+        <section class="card"><div class="card-head"><h3>常用话术</h3></div><div class="ranking" id="top-rules"></div></section>
+        <section class="card"><div class="card-head"><h3>知识缺口</h3><span class="meta">未匹配的问题</span></div><div class="ranking" id="gaps"></div></section>
+      </aside>
+    </div>
+  </div>
+  <div id="view-testing" class="view">
+    <div class="grid">
+      <div class="col-main">
+        <section class="card" data-tone="indigo">
+        <div class="card-head"><h3>决策测试台</h3><span class="meta">首轮咨询模拟，不发给买家</span></div>
         <div class="sim-row">
           <input type="text" id="sim-input" placeholder="输入客户一句话，例如：什么时候发货？"/>
           <button id="sim-btn">运行测试</button>
@@ -444,53 +167,15 @@
           <div class="empty">输入一句话，查看会怎么回复、是否转人工；只试运行，不会真的发消息。</div>
         </div>
       </section>
-      </details>
+        <section class="card"><div class="card-head"><h3>接待策略</h3></div><dl class="dl" id="policy"></dl></section>
+      </div>
+      <aside class="col-side">
+        <section class="card" id="runtime-card"><div class="card-head"><h3>运行状态</h3><span class="meta" id="info-meta"></span></div><dl class="dl" id="info"></dl></section>
+        <section class="card"><div class="card-head"><h3>使用提示</h3></div>
+        <div class="note">决策测试只查看回复方案，不会向买家发送消息。启用外部 AI 后，测试文本可能传给对应服务，请使用虚构内容。<br/><br/>手动接管只暂停本地自动回复，实际沟通仍在商家后台完成。</div></section>
+      </aside>
     </div>
-
-    <aside class="col-side">
-      <section class="card" data-tone="blue">
-        <div class="card-head"><h3>运行状态</h3><span class="meta" id="info-meta">本机服务</span></div>
-        <dl class="dl" id="info"></dl>
-      </section>
-
-      <details class="advanced">
-      <summary>高级：运营洞察 / 质检 / 接待策略</summary>
-      <section class="card" data-tone="teal">
-        <div class="card-head"><h3>运营洞察</h3><span class="meta">最近 7 天</span></div>
-        <div class="mini-title">近 24 小时进线</div>
-        <div class="bars" id="hourly"></div>
-        <div style="height:10px"></div>
-        <div class="mini-title">转人工原因</div>
-        <div id="transfer-reasons"></div>
-        <div class="mini-title">命中话术 Top</div>
-        <div id="top-rules"></div>
-        <div class="mini-title">知识缺口（未答好）</div>
-        <div id="gaps"></div>
-      </section>
-
-      <section class="card" data-tone="violet">
-        <div class="card-head"><h3>会话质检</h3><span class="meta" id="qc-meta"></span></div>
-        <div class="table" id="qc"></div>
-      </section>
-
-      <section class="card" data-tone="green">
-        <div class="card-head"><h3>接待策略</h3><span class="meta">平台规则合规</span></div>
-        <dl class="dl" id="policy"></dl>
-      </section>
-
-      <section class="card" data-tone="amber">
-        <div class="card-head"><h3>使用提示</h3></div>
-        <div class="note">
-          <strong>多店铺聚合。</strong>右上角可切换店铺，全部店铺时 KPI 为聚合值。
-          <br/><strong>人工优先。</strong>投诉、售后、安全、大额、情绪激动会自动转人工并暂停自动回复。
-          <br/><strong>规则可调。</strong>承诺拦截、敏感词、响应阈值在 <code>config/rules/</code> 与 <code>config/config.yaml</code> 维护。
-        </div>
-      </section>
-      </details>
-    </aside>
-    </div>
-  </div><!-- /view-overview -->
-
+  </div>
   <div id="view-shops" class="view">
     <div class="section-head">
       <h2>店铺与登录</h2>
@@ -681,76 +366,101 @@
   </div>
 
   <div id="view-content" class="view">
-    <div class="section-head">
-      <h2>话术与知识库</h2>
-      <span class="hint">改动保存后立即生效，会自动做平台规则检查</span>
+    <div class="content-tabs" role="group" aria-label="内容类型">
+      <button class="plain" data-content="rules" aria-controls="content-rules" aria-pressed="true">关键词话术</button>
+      <button class="plain" data-content="knowledge" aria-controls="content-knowledge" aria-pressed="false">知识库</button>
+      <button class="plain" data-content="style" aria-controls="content-style" aria-pressed="false">人设与风格</button>
     </div>
-
-    <section class="card" data-tone="violet" id="style-card" style="margin-bottom:16px">
-      <div class="card-head"><h3>AI 客服风格 · 一键适配</h3><span class="meta">选风格 → 自动生成人设和默认回复</span></div>
-      <div class="style-grid" id="style-grid"><div class="empty">加载中…</div></div>
-      <div class="form-grid">
-        <label class="field"><span>店铺名称（用于话术）</span><input type="text" id="style-shop-name" placeholder="本店"/></label>
-        <label class="field"><span>店铺类型</span><select id="style-shop-type"></select></label>
-        <label class="field"><span>称呼客户</span><select id="style-address"></select></label>
-        <label class="field"><span>表情符号</span><select id="style-emoji"></select></label>
-        <label class="field full"><span>语气示例（可选，粘贴 1–3 句你平时回复客户的话，AI 会模仿）</span><textarea id="style-examples" rows="3" placeholder="例如：亲，在的～您先别急，我帮您看下物流"></textarea></label>
-      </div>
-      <div class="settings-section">
-        <div class="btn-row">
-          <button id="style-apply-btn">一键适配并保存</button>
-          <span class="meta" id="style-state">选择一种风格即可</span>
+    <div id="content-rules" class="editor-panel">
+      <section class="card rule-editor" aria-label="关键词话术">
+        <div class="rule-head">
+          <h3>关键词话术 <span id="kw-count" class="meta"></span></h3>
+          <div class="rule-actions">
+            <button class="plain small" id="kw-reload-btn">重新加载</button>
+            <button class="ghost small" id="kw-add-btn" disabled>＋ 添加话术</button>
+            <button class="small" id="kw-save-btn" disabled>保存话术</button>
+          </div>
         </div>
-        <div class="help-list" id="style-result" style="display:none"></div>
-      </div>
-    </section>
-
-    <div class="grid" style="grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr)">
-      <div class="col-main">
-        <section class="card" data-tone="amber">
-          <div class="card-head"><h3>关键词话术</h3><span class="meta">命中关键词时自动回复</span></div>
-          <div class="kw-list" id="kw-list"><div class="empty">加载中…</div></div>
-          <div class="settings-section">
-            <div class="btn-row">
-              <button class="ghost small" id="kw-add-btn">+ 添加一条</button>
-              <button id="kw-save-btn">保存话术</button>
-            </div>
-            <div class="help-list" id="kw-state">关键词用 | 分隔；回复里可以用 [or] 分隔多条随机回复。</div>
-          </div>
-        </section>
-        <section class="card" data-tone="teal">
-          <div class="card-head"><h3>店铺知识库</h3><span class="meta">AI 回答会参考这些内容</span></div>
-          <div class="file-list" id="knowledge-files"></div>
-          <div class="settings-section">
-            <label class="field"><span>文件名</span><input type="text" id="knowledge-name" placeholder="例如 shipping.md 或 发货说明.md"/></label>
-            <label class="field"><span>内容（Markdown）</span><textarea id="knowledge-text" rows="10" placeholder="# 发货说明&#10;- 默认 48 小时内发货"></textarea></label>
-            <div class="btn-row">
-              <button id="knowledge-save-btn">保存知识库</button>
-              <button class="ghost small" id="knowledge-template-btn">生成商品/售后模板</button>
-              <span class="meta" id="knowledge-state">左侧点文件可编辑</span>
-            </div>
-          </div>
-        </section>
-      </div>
-      <aside class="col-side">
-        <section class="card" data-tone="violet">
-          <div class="card-head"><h3>店主 / 客服人设</h3><span class="meta">影响 AI 说话风格</span></div>
-          <div class="settings-section">
-            <label class="field"><span>人设（Markdown）</span><textarea id="persona-text" rows="16" placeholder="# 客服人设&#10;你是一家女装店的客服，语气亲切、简洁"></textarea></label>
-            <div class="btn-row">
-              <button id="persona-save-btn">保存人设</button>
-              <span class="meta" id="persona-state">—</span>
-            </div>
+        <div class="rule-tools">
+          <input type="search" id="kw-search" aria-label="搜索关键词话术" placeholder="搜索编号、关键词、回复或备注" maxlength="200">
+          <select id="kw-filter" aria-label="筛选话术状态">
+            <option value="all">全部状态</option>
+            <option value="enabled">已启用</option>
+            <option value="disabled">已停用</option>
+          </select>
+          <button class="plain small" id="kw-undo-btn" hidden>撤销删除</button>
+          <span id="kw-state" class="meta" role="status">加载中…</span>
+        </div>
+        <div id="kw-list" aria-label="话术列表"></div>
+        <div class="rule-foot">
+          <span id="kw-page" class="meta"></span>
+          <button class="ghost small" id="kw-prev" disabled>上一页</button>
+          <button class="ghost small" id="kw-next" disabled>下一页</button>
+        </div>
+      </section>
+      <div class="rule-info">
+        <section class="card">
+          <div class="card-head"><h3>匹配说明</h3></div>
+          <div class="help-list">
+            <p>用 <b>|</b> 分隔多个关键词。用 <b>[and]</b> 指定按顺序出现的词，例如「男士[and]尺码」。</p>
+            <p>优先级数字越小越先判断。同级按规则 ID 排序。列表编号按原文件顺序显示。</p>
+            <p>回复里可用 <b>[or]</b> 分隔多个候选文案。保存前请核实发货、退换货等承诺。</p>
+            <button class="ghost small" id="try-rule">测试已保存的话术</button>
           </div>
         </section>
         <section class="card" data-tone="rose">
-          <div class="card-head"><h3>平台规则检查</h3><span class="meta">保存话术时自动检查</span></div>
+          <div class="card-head"><h3>话术体检</h3><span class="meta">保存话术时自动检查</span></div>
           <div class="settings-section">
             <div class="help-list" id="lint-state">还没有检查结果。保存话术后会显示。</div>
             <button class="ghost small" id="lint-btn">立即检查</button>
           </div>
         </section>
-      </aside>
+      </div>
+    </div>
+    <div id="content-knowledge" class="editor-panel" hidden>
+      <section class="card" data-tone="teal">
+        <div class="card-head"><h3>店铺知识库</h3><span class="meta">AI 回答会参考这些内容</span></div>
+        <div class="file-list" id="knowledge-files"></div>
+        <div class="settings-section">
+          <label class="field"><span>文件名</span><input type="text" id="knowledge-name" placeholder="例如 shipping.md 或 发货说明.md"/></label>
+          <label class="field"><span>内容（Markdown）</span><textarea id="knowledge-text" rows="10" placeholder="# 发货说明&#10;- 默认 48 小时内发货"></textarea></label>
+          <div class="btn-row">
+            <button id="knowledge-save-btn">保存知识库</button>
+            <button class="ghost small" id="knowledge-template-btn">生成商品/售后模板</button>
+            <span class="meta" id="knowledge-state">点文件名开始编辑</span>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div id="content-style" class="editor-panel" hidden>
+      <section class="card" data-tone="violet" id="style-card" style="margin-bottom:16px">
+        <div class="card-head"><h3>AI 客服风格 · 一键适配</h3><span class="meta">选风格 → 自动生成人设和默认回复</span></div>
+        <div class="style-grid" id="style-grid"><div class="empty">加载中…</div></div>
+        <div class="form-grid">
+          <label class="field"><span>店铺名称（用于话术）</span><input type="text" id="style-shop-name" placeholder="本店"/></label>
+          <label class="field"><span>店铺类型</span><select id="style-shop-type"></select></label>
+          <label class="field"><span>称呼客户</span><select id="style-address"></select></label>
+          <label class="field"><span>表情符号</span><select id="style-emoji"></select></label>
+          <label class="field full"><span>语气示例（可选，粘贴 1–3 句你平时回复客户的话，AI 会模仿）</span><textarea id="style-examples" rows="3" placeholder="例如：亲，在的～您先别急，我帮您看下物流"></textarea></label>
+        </div>
+        <div class="settings-section">
+          <div class="btn-row">
+            <button id="style-apply-btn">一键适配并保存</button>
+            <span class="meta" id="style-state">选择一种风格即可</span>
+          </div>
+          <div class="help-list" id="style-result" style="display:none"></div>
+        </div>
+      </section>
+      <section class="card" data-tone="violet">
+        <div class="card-head"><h3>店主 / 客服人设</h3><span class="meta">影响 AI 说话风格</span></div>
+        <div class="settings-section">
+          <label class="field"><span>人设（Markdown）</span><textarea id="persona-text" rows="16" placeholder="# 客服人设&#10;你是一家女装店的客服，语气亲切、简洁"></textarea></label>
+          <div class="btn-row">
+            <button id="persona-save-btn">保存人设</button>
+            <span class="meta" id="persona-state">—</span>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 </main>
@@ -825,1510 +535,32 @@
     </div>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
-<footer>
-  <span>pdd-cs v2.1</span>
-  <span class="sep">|</span>
-  <span>接口：<a href="api/status" target="_blank">status</a> · <a href="api/pending" target="_blank">pending</a> · <a href="api/insights" target="_blank">insights</a> · <a href="api/qc" target="_blank">qc</a> · <a href="api/risk" target="_blank">risk</a></span>
-  <span class="sep">|</span>
-  <span>面板仅监听 127.0.0.1，请勿暴露到公网</span>
-</footer>
-
+<dialog id="detail-card" aria-labelledby="detail-title" class="case-drawer">
+  <div class="drawer-shell">
+    <div class="drawer-head">
+      <div><h2 id="detail-title">会话详情</h2><div id="detail-meta"></div></div>
+      <button id="refresh-case" aria-label="刷新会话" class="plain" data-icon="refresh"></button>
+      <button id="close-case" class="plain" aria-label="关闭会话详情" data-icon="close"></button>
+    </div>
+    <div class="case-context" id="case-context"></div>
+    <div class="msg-list" id="detail-messages" role="log" aria-label="最近的会话消息"></div>
+    <div class="drawer-foot">
+      <p id="case-note" role="status"></p>
+      <div class="btn-row">
+        <button id="takeover-btn" class="ghost" data-icon="human">人工接管</button>
+        <button id="resume-ai-btn" class="ghost" data-icon="play">恢复自动回复</button>
+        <button id="finish-btn" data-icon="check">标为已处理</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+<footer>时间均为北京时间<span class="sep">·</span>可见时每 <span id="refresh">5</span> 秒刷新<span class="sep">·</span><a href="healthz" rel="noopener noreferrer" target="_blank">健康检查</a></footer>
 <script>
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const num = (v, d=0) => (v === null || v === undefined) ? '—' : Number(v).toFixed(d);
-const pct = (v) => (v === null || v === undefined) ? '—' : (v*100).toFixed(1) + '%';
-const shortTime = (s) => { if(!s) return '—'; const m = String(s).match(/\d{4}-\d{2}-\d{2} (\d{2}:\d{2})/); return m ? m[1] : String(s).slice(5,16); };
-
-const STATE_LABEL = {connected:'已连接',connecting:'连接中',reconnecting:'重连中',error:'连接异常',stopped:'已停止'};
-const RESULT_LABEL = {auto_reply:'自动回复',ai_reply:'AI 回复',transfer:'已转人工',human_takeover:'人工接管',filtered:'已过滤',risk_paused:'风控暂停',non_business_hours:'非营业时间',no_match:'未匹配',failed:'发送失败',blacklisted:'黑名单',transfer_notice:'转接提示',human:'人工接待'};
-const RESULT_TONE = (r) => (r==='transfer'||r==='human_takeover')?'warn':(r==='failed'||r==='risk_paused')?'bad':(r==='auto_reply'||r==='ai_reply')?'good':'neutral';
-const RISK_LABEL = {content_blocked:'内容拦截',content_rewritten:'内容改写',frequency_limit:'频率限制',send_rejected:'发送被拒',transfer_failed:'转接失败',session_expired:'登录态过期',duplicate_reply:'重复话术',offsite_divert:'站外导流',risky_promise:'承诺风险'};
-const RISK_CATEGORY = {offsite:'站外导流',promise:'承诺风险',sensitive:'敏感词',blocked:'违禁内容',absolute:'绝对化用语',privacy:'隐私保护',rude:'话术态度',empty:'空内容'};
-const PENDING_LABEL = {transfer:'已转人工',transfer_failed:'转接失败',human_takeover:'人工接管中',auto_reply:'等待回复'};
-
-let selectedShop = 'all';
-let currentShops = [];
-let refreshSeconds = 5;
-
-function formatRiskDetail(detail){
-  return String(detail || '').split('；').map(part => {
-    const idx = part.indexOf(':'); if(idx <= 0) return part;
-    const cat = part.slice(0, idx).trim(); const rest = part.slice(idx+1).trim();
-    return (RISK_CATEGORY[cat] || cat) + '：' + rest;
-  }).join('；');
-}
-function shopName(id){ const s = currentShops.find(x => x.shop_id === id); return s ? s.shop_name : id; }
-
-const SHOP_PALETTE = [
-  ['#2563eb','#eff6ff'], ['#0d9488','#f0fdfa'], ['#d97706','#fffbeb'],
-  ['#7c3aed','#f5f3ff'], ['#e11d48','#fff1f2'], ['#4f46e5','#eef2ff']
-];
-function shopBadge(id, text){
-  const idx = Math.max(0, currentShops.findIndex(x => x.shop_id === id));
-  const pair = SHOP_PALETTE[idx % SHOP_PALETTE.length];
-  return `<span class="shop-pill" style="color:${pair[0]};background:${pair[1]};border-color:${pair[0]}40">${esc(text || shopName(id))}</span>`;
-}
-
-function selectedStatus(status){
-  if(selectedShop === 'all') return status;
-  const shop = (status.shops || []).find(s => s.shop_id === selectedShop);
-  if(!shop) return status;
-  return Object.assign({}, status, {
-    channel: shop.channel, sla: shop.sla, today: shop.today, policy: shop.policy,
-    business_hours: shop.business_hours, cookie: shop.cookie, llm: shop.llm,
-    shop: shop.shop_name, last_error: shop.last_error
-  });
-}
-
-function renderShopSelect(status){
-  currentShops = status.shops || [];
-  const box = $('shop-select');
-  const current = selectedShop;
-  box.innerHTML = '<option value="all">全部店铺（' + currentShops.length + '）</option>' +
-    currentShops.map(s => `<option value="${esc(s.shop_id)}">${esc(s.shop_name)}</option>`).join('');
-  box.value = currentShops.some(s => s.shop_id === current) ? current : 'all';
-  selectedShop = box.value;
-  box.style.display = currentShops.length <= 1 ? 'none' : '';
-}
-
-const KPI_ICONS = {
-  inbound:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V6a3 3 0 0 1 3-3h11a4 4 0 0 1 4 4z"/></svg>',
-  reply:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>',
-  transfer:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1v6h-6"/><path d="M7 23v-6h6"/><path d="M17 7l-4-4"/><path d="M7 17l4 4"/></svg>',
-  sla:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
-  latency:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7z"/></svg>',
-  pending:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5l3 2"/></svg>'
-};
-
-function renderKpis(s){
-  const t = s.today || {}, sla = s.sla || {};
-  const cards = [
-    {tone:'blue', icon:KPI_ICONS.inbound, label:'今日进线', value:num(t.inbound_messages), foot:(t.conversations||0)+' 个会话'},
-    {tone:'green', icon:KPI_ICONS.reply, label:'自动回复', value:num(t.auto_replies), foot:'今日发送总量'},
-    {tone:'amber', icon:KPI_ICONS.transfer, label:'转人工', value:num(t.transfers), foot:(t.conversations ? pct((t.transfers||0)/(t.conversations||1)) : '—') + ' 转接率'},
-    {tone:'teal', icon:KPI_ICONS.sla, label:'首响达标率', value:pct(sla.within_sla_rate), foot:'红线 ' + num(sla.sla_threshold_seconds) + ' 秒'},
-    {tone:'violet', icon:KPI_ICONS.latency, label:'平均首响', value:(sla.avg_first_response_seconds==null?'—':num(sla.avg_first_response_seconds,1)+'s'), foot:'P90 ' + (sla.p90_first_response_seconds==null?'—':num(sla.p90_first_response_seconds,1)+'s')},
-    {tone:'rose', icon:KPI_ICONS.pending, label:'待处理', value:num(s.pending_count), foot:'超时 ' + num(sla.overdue_count||0) + ' · 风控 ' + num(t.risk_events)},
-  ];
-  $('kpis').innerHTML = cards.map(c => `<div class="kpi kpi-${c.tone}"><div class="ico">${c.icon}</div><div class="label">${esc(c.label)}</div><div class="value">${esc(c.value)}</div><div class="foot">${esc(c.foot)}</div></div>`).join('');
-}
-
-function friendlyError(text){
-  const raw = String(text || '').trim();
-  if(!raw) return '无';
-  if(/METHOD_NOT_ALLOWED|HTTP 405/.test(raw)) return '登录接口版本不兼容（已在新版修复）';
-  if(/没有聊天权限/.test(raw)) return '拼多多未授予客服权限：请用有客服权限的子账号登录';
-  if(/登录态校验失败/.test(raw)) return '登录态校验未通过，请重新登录';
-  if(/timeout|超时/i.test(raw)) return '请求超时';
-  return raw.length > 160 ? raw.slice(0,160) + '…' : raw;
-}
-
-function renderReadiness(status, s){
-  const el = $('readiness');
-  if(!el) return;
-  const shops = status.shops || [];
-  const anyCookie = shops.some(x => x.cookie_saved || x.cookie) || !!status.cookie;
-  const ch = s.channel || {};
-  const connected = !!ch.connected;
-  const online = ch.online;
-  const ai = !!(s.llm && s.llm.enabled);
-  let tone = '', title = '', text = '', actions = [];
-  if(!anyCookie){ el.style.display = 'none'; return; }
-  if(connected && online === false){
-    tone = 'bad';
-    title = '店铺已登录，但拼多多还没有给这个账号客服权限';
-    text = '接口返回：「' + friendlyError(ch.online_error || '没有聊天权限') +
-      '」。没有客服权限时收不到客户消息，也不会自动回复。请用有客服权限的子账号重新登录，' +
-      '或在商家后台给当前账号开通客服权限并加入分流。';
-    actions = [['去店铺与登录','shops'], ['复制开通步骤','copy_steps']];
-  } else if(connected && online === true && !ai){
-    tone = 'warn';
-    title = '店铺已在线，但 AI 未启用';
-    text = '目前只能用关键词和默认回复。填好 AI Key 并启用后，AI 才会按客服人设自动回复。';
-    actions = [['去配置 AI','settings'], ['去适配客服风格','content']];
-  } else if(connected && online === true && ai){
-    tone = 'ok';
-    title = '店铺在线，AI 已启用，正在自动接待';
-    text = '保持服务运行即可；有客户消息会出现在「会话监控」，售后/投诉会自动转人工。';
-  } else if(connected && (online === null || online === undefined)){
-    tone = 'warn';
-    title = '店铺已连接，正在确认客服在线状态';
-    text = '拼多多客服接口暂未返回在线状态；如果长时间不变化，请检查账号客服权限和在线状态。';
-    actions = [['查看店铺','shops']];
-  } else if(anyCookie && !connected){
-    tone = 'warn';
-    title = '店铺登录态已保存，正在重连';
-    text = '拼多多长连接尚未建立' + (ch.last_error ? '：' + friendlyError(ch.last_error) : '') +
-      '。可以点「重连」或检查登录态是否过期。';
-    actions = [['查看店铺','shops']];
-  } else {
-    el.style.display = 'none';
-    return;
-  }
-  el.className = 'readiness ' + tone;
-  el.style.display = 'flex';
-  $('readiness-ico').textContent = tone === 'ok' ? '✓' : (tone === 'bad' ? '!' : '…');
-  $('readiness-title').textContent = title;
-  $('readiness-text').textContent = text;
-  const box = $('readiness-actions');
-  box.innerHTML = '';
-  actions.forEach(([label, action]) => {
-    const btn = document.createElement('button');
-    btn.className = 'ghost small';
-    btn.textContent = label;
-    btn.dataset.action = action;
-    box.appendChild(btn);
-  });
-  box.querySelectorAll('button').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      if(btn.dataset.action === 'copy_steps'){
-        const steps = [
-          '拼多多客服权限开通步骤：',
-          '1. 商家后台 → 多多客服 → 客服工具 → 多客服管理 → 添加客服：输入要用的拼多多账号；',
-          '2. 或「店铺管理 → 子账号管理」给账号勾选「客服」权限；',
-          '3. 多多客服 → 客服工具 → 分流设置：确认该账号不在「不分流」名单；',
-          '4. 多多客服 → 在线状态：确认账号在线；',
-          '5. 用该账号重新登录拼多多商家后台，再回面板重新登录/导入登录态。'
-        ].join('\n');
-        await copyPlainText(steps);
-        toast('开通步骤已复制');
-      } else {
-        switchView(btn.dataset.action);
-      }
-    });
-  });
-}
-
-function renderGuide(status){
-  const shops = status.shops || [];
-  const total = shops.length || 1;
-  const logged = shops.filter(x => x.cookie_saved || x.cookie).length || (status.cookie ? 1 : 0);
-  const connected = shops.filter(x => x.channel && x.channel.connected).length;
-  const onlineOk = shops.some(x => x.channel && x.channel.connected && x.channel.online === true);
-  const onlineBad = shops.some(x => x.channel && x.channel.connected && x.channel.online === false);
-  const started = !!status.started;
-  const ai = !!(status.llm && status.llm.enabled);
-  const loginEl = $('guide-login'), runEl = $('guide-run');
-  const configEl = $('guide-config');
-  const cmdEl = $('guide-login-cmd');
-  if (cmdEl) cmdEl.textContent = logged
-    ? '已登录；需要换账号时点「管理店铺」'
-    : (shops.length > 1 ? '在「店铺与登录」里逐个店铺登录' : '前往「店铺与登录」点扫码登录');
-  if (loginEl) {
-    loginEl.textContent = logged ? `已登录 ${logged}/${total}` : '等待登录';
-    loginEl.className = 'guide-status ' + (logged ? 'ok' : 'todo');
-  }
-  if (configEl) {
-    configEl.textContent = ai ? '已完成' : (logged ? '待配置 AI' : '待登录后配置');
-    configEl.className = 'guide-status ' + (ai ? 'ok' : 'warn');
-  }
-  const configCmd = $('guide-config-cmd');
-  if (configCmd) configCmd.textContent = ai ? 'AI 已启用；可继续检查默认回复和营业时间' : '前往「系统设置」填 AI Key';
-  if (runEl) {
-    if (onlineBad) { runEl.textContent = '待开通客服权限'; runEl.className = 'guide-status warn'; }
-    else if (onlineOk) { runEl.textContent = '在线接待'; runEl.className = 'guide-status ok'; }
-    else if (connected) { runEl.textContent = '已连接 · 待授权'; runEl.className = 'guide-status warn'; }
-    else { runEl.textContent = started ? '运行中' : '未启动'; runEl.className = 'guide-status ' + (started ? 'ok' : 'todo'); }
-  }
-  const loginBtn = $('copy-login-btn');
-  if (loginBtn) loginBtn.textContent = logged ? '管理店铺' : '去登录店铺';
-  const demoHint = $('guide-demo-hint');
-  if (demoHint) demoHint.style.display = shops.length ? 'none' : '';
-  if (onlineBad) {
-    $('guide-meta').textContent = '店铺已连接，但缺少拼多多客服权限';
-  } else if (logged && !ai) {
-    $('guide-meta').textContent = '店铺已登录；下一步配置 AI';
-  } else if (onlineOk) {
-    $('guide-meta').textContent = '店铺在线接待中，面板会自动刷新';
-  } else {
-    const failed = Object.keys(status.startup_errors || {}).length;
-    $('guide-meta').textContent = failed
-      ? `${failed} 个店铺启动失败，看「运行状态」`
-      : (started ? '服务运行中，保持页面打开即可监控' : '照着做即可，无需懂代码');
-  }
-}
-
-function renderShops(shops){
-  const card = $('shops-card');
-  if(selectedShop !== 'all' || !shops.length){ card.style.display = 'none'; return; }
-  card.style.display = '';
-  const head = '<div class="thead" style="grid-template-columns:1.4fr .9fr .8fr .8fr .8fr 1fr .8fr">'+
-    '<span>店铺</span><span>连接</span><span class="num">进线</span><span class="num">自动回复</span>'+
-    '<span class="num">转人工</span><span class="num">首响达标</span><span class="num">待处理</span></div>';
-  const cols = '1.4fr .9fr .8fr .8fr .8fr 1fr .8fr';
-  $('shops').innerHTML = head + shops.map(s => {
-    const ch = s.channel || {};
-    const tone = ch.connected ? (ch.online === false ? 'warn' : 'good') : (ch.state === 'error' ? 'bad' : 'warn');
-    const connLabel = ch.connected
-      ? (ch.online === false ? '已连接 · 待授权' : (ch.online === true ? '在线接待' : '已连接'))
-      : (STATE_LABEL[ch.state] || ch.state || '未知');
-    return `<div class="tr" style="grid-template-columns:${cols}"><div class="cell-main"><div class="name">${esc(s.shop_name)}</div><div class="sub">${esc(s.shop_id)}</div></div>
-      <div><span class="tag ${tone}">${esc(connLabel)}</span></div>
-      <div class="num mono">${num(s.today.inbound_messages)}</div>
-      <div class="num mono">${num(s.today.auto_replies)}</div>
-      <div class="num mono">${num(s.today.transfers)}</div>
-      <div class="num mono">${pct(s.sla.within_sla_rate)}</div>
-      <div class="num mono">${num((s.overdue||[]).length)}</div></div>`;
-  }).join('');
-}
-
-function renderPending(list){
-  const head = '<div class="thead" style="grid-template-columns:1.1fr .9fr .8fr .6fr 1fr">'+
-    '<span>客户</span><span>店铺</span><span>状态</span><span class="num">等待</span><span>说明</span></div>';
-  $('pending-meta').textContent = list.length ? list.length + ' 个待处理' : '超时未回 / 转接失败 / 人工接管';
-  if(!list.length){ $('pending').innerHTML = head + '<div class="empty">暂无待处理会话</div>'; return; }
-  const cols = '1.1fr .9fr .8fr .6fr 1fr';
-  $('pending').innerHTML = head + list.map(p => {
-    const label = PENDING_LABEL[p.last_result] || p.last_result || '待处理';
-    const tone = (p.last_result === 'transfer_failed') ? 'bad' : (p.human_takeover_until ? 'warn' : 'info');
-    const wait = p.waiting_seconds != null ? Math.round(p.waiting_seconds) + 's' : '—';
-    const detail = (p.last_order && p.last_order.order_id) ? ('订单 ' + p.last_order.order_id) : (p.human_takeover_until ? '人工接管中' : '客户等待回复');
-    return `<div class="tr" style="grid-template-columns:${cols}"><div class="cell-main"><div class="name">${esc(p.nickname || ('客户 ' + String(p.uid).slice(-6)))}</div><div class="sub">UID ${esc(String(p.uid).slice(-8))}</div></div>
-      <div>${shopBadge(p.shop_id, p.shop_name)}</div>
-      <div><span class="tag ${tone}">${esc(label)}</span></div>
-      <div class="num mono">${esc(wait)}</div>
-      <div class="cell-main"><div class="sub">${esc(detail)}</div></div></div>`;
-  }).join('');
-}
-
-function renderConversations(list){
-  $('conv-meta').textContent = list.length ? list.length + ' 个会话' : '';
-  const cols = selectedShop === 'all'
-    ? '1.3fr .9fr 1fr 52px 52px 76px'
-    : '1.5fr 1fr 52px 52px 76px';
-  const head = '<div class="thead" style="grid-template-columns:' + cols + '">'+
-    '<span>客户</span>' + (selectedShop==='all'?'<span>店铺</span>':'') + '<span>最近处理</span><span class="num">进线</span><span class="num">回复</span><span class="num">时间</span></div>';
-  if(!list.length){ $('conversations').innerHTML = head + '<div class="empty">暂无会话</div>'; return; }
-  $('conversations').innerHTML = head + list.map(c => {
-    const label = RESULT_LABEL[c.last_result] || c.last_result || '—';
-    return `<div class="tr clickable" style="grid-template-columns:${cols}" data-shop="${esc(c.shop_id)}" data-uid="${esc(c.uid)}" data-name="${esc(c.nickname || '')}">
-      <div class="cell-main"><div class="name">${esc(c.nickname || ('客户 ' + String(c.uid).slice(-6)))}</div><div class="sub">UID ${esc(String(c.uid).slice(-8))}</div></div>
-      ${selectedShop==='all'?`<div>${shopBadge(c.shop_id)}</div>`:''}
-      <div><span class="tag ${RESULT_TONE(c.last_result)}">${esc(label)}</span></div>
-      <div class="num mono">${num(c.inbound_count)}</div>
-      <div class="num mono">${num(c.outbound_count)}</div>
-      <div class="num mono">${esc(shortTime(c.last_in_at))}</div></div>`;
-  }).join('');
-  document.querySelectorAll('#conversations .tr.clickable').forEach(row => {
-    row.addEventListener('click', () => openConversation(row.dataset.shop, row.dataset.uid, row.dataset.name));
-  });
-}
-
-let currentConversation = null;
-
-async function openConversation(shop, uid, name){
-  currentConversation = {shop: shop, uid: uid, name: name};
-  $('detail-card').style.display = '';
-  $('detail-title').textContent = '会话详情 · ' + (name || uid);
-  $('detail-meta').textContent = shopName(shop) + ' · ' + uid;
-  $('detail-messages').innerHTML = '<div class="empty">加载中…</div>';
-  try{
-    const data = await fetch('api/messages?uid=' + encodeURIComponent(uid) + '&shop=' + encodeURIComponent(shop) + '&limit=100', {cache:'no-store'}).then(r => r.json());
-    const rows = data.data || [];
-    if(!rows.length){ $('detail-messages').innerHTML = '<div class="empty">暂无消息</div>'; return; }
-    $('detail-messages').innerHTML = rows.map(m => {
-      const dir = m.direction === 'in' ? '客户' : '客服';
-      return `<div class="msg ${m.direction === 'out' ? 'out' : ''}"><div class="t">${esc(shortTime(m.created_at))}</div><div class="d">${esc(dir)}</div><div class="c">${esc(m.content)}</div></div>`;
-    }).join('');
-  }catch(e){ $('detail-messages').innerHTML = '<div class="empty">加载失败：' + esc(e) + '</div>'; }
-}
-
-$('resume-ai-btn')?.addEventListener('click', async () => {
-  if(!currentConversation) return;
-  const btn = $('resume-ai-btn');
-  btn.disabled = true; btn.textContent = '正在恢复…';
-  try{
-    const payload = {uid: currentConversation.uid};
-    if(currentConversation.shop && currentConversation.shop !== 'all') payload.shop = currentConversation.shop;
-    const data = await apiPost('api/human/resume', payload);
-    toast('已恢复 AI 接管，下一条客户消息由 AI 处理');
-    if(data && data.ok) $('detail-meta').textContent = (shopName(currentConversation.shop) + ' · ' + currentConversation.uid + ' · 已恢复 AI');
-    load();
-  }catch(e){ toast('恢复失败：' + e.message, 'err'); }
-  finally{ btn.disabled = false; btn.textContent = '恢复 AI 接管'; }
-});
-
-function renderRisk(list){
-  const cols = selectedShop === 'all' ? '86px 118px minmax(0,1fr)' : '86px 118px minmax(0,1fr)';
-  const head = '<div class="thead" style="grid-template-columns:' + cols + '">'+
-    '<span>时间</span><span>事件类型</span><span>详情</span></div>';
-  if(!list.length){ $('risk').innerHTML = head + '<div class="empty">暂无风控事件</div>'; return; }
-  const riskCols = '86px 118px minmax(0,1fr)';
-  $('risk').innerHTML = head + list.slice(0,10).map(r => `
-    <div class="tr" style="grid-template-columns:${riskCols}"><div class="mono">${esc(shortTime(r.created_at))}</div>
-    <div><span class="tag neutral">${esc(RISK_LABEL[r.risk_type] || r.risk_type)}</span></div>
-    <div class="cell-main"><div class="sub" title="${esc(formatRiskDetail(r.detail))}">${selectedShop==='all'?shopBadge(r.shop_id)+' · ':''}${esc(formatRiskDetail(r.detail))}</div></div></div>`).join('');
-}
-
-function renderInfo(s){
-  const ch = s.channel || {};
-  const rows = [
-    ['店铺', s.shop || (selectedShop==='all' ? '全部店铺' : selectedShop)],
-    ['连接状态', STATE_LABEL[ch.state] || ch.state || '未知'],
-    ['连接时间', ch.connected_at || '—'],
-    ['最近收消息', ch.last_frame_at || '—'],
-    ['重连次数', ch.reconnects ?? 0],
-    ['AI 模型', (s.llm && s.llm.enabled) ? s.llm.model : '未启用（关键词 / 默认回复）'],
-    ['知识库', (s.knowledge?.snippets ?? 0) + ' 片段 / ' + (s.knowledge?.files ?? 0) + ' 文件'],
-    ['规则数量', '关键词 ' + (s.rules?.keywords ?? 0) + ' · 转人工 ' + (s.rules?.transfers ?? 0) + ' · 黑名单 ' + (s.rules?.blacklist ?? 0)],
-    ['登录态', s.cookie || '—'],
-    ['客服在线', ch.online === true ? '在线接待' : (ch.online === false ? '未授权 / 离线' : '确认中')],
-    ['在线错误', ch.online_error ? friendlyError(ch.online_error) : '无'],
-    ['启动时间', s.started_at || '—'],
-    ['最近错误', friendlyError(s.last_error)],
-  ];
-  $('info').innerHTML = rows.map(([k,v]) => `<div class="row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
-}
-
-function renderPolicy(s){
-  const p = s.policy || {}; const bh = s.business_hours || {};
-  const rows = [
-    ['首响红线', num(p.first_response_seconds) + ' 秒（预警 ' + num(p.warn_seconds) + ' 秒）'],
-    ['重复话术', '相似度 ≥ ' + (p.duplicate_threshold ?? '—') + ' 自动改写'],
-    ['回复频率', '单会话 ' + (p.session_reply_limit ?? '—') + ' 条 / ' + Math.round((p.window_seconds||300)/60) + ' 分钟'],
-    ['人工接管', (p.human_takeover_minutes ?? '—') + ' 分钟'],
-    ['营业时间', bh.enabled ? (bh.start + ' ~ ' + bh.end) : '全天'],
-    ['身份披露', p.disclosure_enabled ? '已启用（首条说明智能客服）' : '未启用'],
-    ['告警通知', (s.alerts && s.alerts.enabled) ? ('已开启 · ' + s.alerts.format) : '未开启'],
-    ['掉线告警', (s.alerts && s.alerts.enabled) ? ('掉线超过 ' + (s.alerts.offline_after_seconds || 120) + ' 秒推送到群') : '未开启'],
-    ['服务心跳', (s.monitor && s.monitor.enabled) ? ('每 ' + Math.round((s.monitor.interval_seconds || 300) / 60) + ' 分钟上报一次') : '未配置'],
-    ['面板访问', (s.server ? (s.server.host + ':' + s.server.port + (s.server.auth_required ? ' · 已启用令牌' : ' · 仅本机')) : '—')],
-  ];
-  $('policy').innerHTML = rows.map(([k,v]) => `<div class="row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
-}
-
-function renderInsights(data){
-  const hourly = data.hourly || [];
-  const max = Math.max(1, ...hourly.map(h => h.count));
-  $('hourly').innerHTML = hourly.length ? hourly.slice(-24).map(h => {
-    const label = String(h.hour).slice(-2);
-    return `<div class="bar" style="height:${Math.max(4, h.count/max*62)}px" title="${esc(h.hour)} · ${h.count} 条"><span>${esc(label)}</span></div>`;
-  }).join('') : '<div class="empty" style="padding:0">暂无数据</div>';
-
-  const ranks = (items, render) => items.length ? items.map(render).join('') : '<div class="rank"><span class="r">暂无数据</span><span class="n">—</span></div>';
-  $('transfer-reasons').innerHTML = ranks(data.transfer_reasons || [], x => `<div class="rank"><span class="r">${esc(x.reason)}</span><span class="n">${x.count}</span></div>`);
-  $('top-rules').innerHTML = ranks(data.top_rules || [], x => `<div class="rank"><span class="r">${esc(x.rule_id)}</span><span class="n">${x.count}</span></div>`);
-  $('gaps').innerHTML = ranks(data.knowledge_gaps || [], x => `<div class="rank"><span class="r" title="${esc(x.question)}">${esc(x.question)}</span><span class="n">${x.count}</span></div>`);
-}
-
-function renderQC(data){
-  const hits = (data.hits || []).slice(0, 12);
-  const summary = data.summary || {};
-  $('qc-meta').textContent = '高 ' + (summary.high||0) + ' · 中 ' + (summary.medium||0) + ' · 低 ' + (summary.low||0) + ' · 扫描 ' + (data.scanned_conversations||0) + ' 会话';
-  const head = '<div class="thead" style="grid-template-columns:56px minmax(0,1fr) 74px"><span>级别</span><span>命中</span><span class="num">店铺</span></div>';
-  if(!hits.length){ $('qc').innerHTML = head + '<div class="empty">暂无质检命中</div>'; return; }
-  const qcCols = '56px minmax(0,1fr) 74px';
-  $('qc').innerHTML = head + hits.map(h => {
-    const level = h.severity === 'high' ? 'bad' : (h.severity === 'medium' ? 'warn' : 'neutral');
-    const label = h.severity === 'high' ? '高' : (h.severity === 'medium' ? '中' : '低');
-    return `<div class="tr" style="grid-template-columns:${qcCols}"><div><span class="tag ${level}">${label}</span></div>
-      <div class="cell-main"><div class="name" style="font-weight:500">${esc(h.rule_name)}</div>
-      <div class="sub" title="${esc(h.snippet || h.detail)}">${esc(h.snippet || h.detail)}</div></div>
-      <div class="num">${shopBadge(h.shop_id)}</div></div>`;
-  }).join('');
-}
-
-async function load(){
-  try{
-    const status = await fetch('api/status', {cache:'no-store'}).then(r => r.json());
-    refreshSeconds = status.refresh_seconds || refreshSeconds;
-    $('refresh').textContent = refreshSeconds;
-    renderShopSelect(status);
-    const s = selectedStatus(status);
-    $('shop').textContent = (s.shop || '未命名店铺') + ' · 启动于 ' + (s.started_at || '—');
-    const ch = s.channel || {};
-    const dot = $('conn-dot');
-    if (ch.connected && ch.online === false) dot.className = 'dot warn';
-    else dot.className = 'dot ' + (ch.connected ? 'on' : (ch.state === 'error' ? 'err' : 'warn'));
-    $('conn-text').textContent = status.setup_mode && status.shops_count === 0
-      ? '待配置店铺'
-      : (ch.connected && ch.online === false ? '已连接 · 待客服授权'
-        : (ch.connected && ch.online === true ? '在线接待' : (STATE_LABEL[ch.state] || ch.state || '未知')));
-    $('llm-pill').textContent = (s.llm && s.llm.enabled) ? ('AI · ' + s.llm.model) : 'AI 未启用';
-    renderKpis(s); renderShops(status.shops || []); renderInfo(s); renderPolicy(s); renderGuide(status); renderReadiness(status, s);
-
-    const shopQuery = selectedShop === 'all' ? '' : '&shop=' + encodeURIComponent(selectedShop);
-    const q = $('conv-search').value.trim();
-    const searchQuery = q ? '&search=' + encodeURIComponent(q) : '';
-    const [conv, pending, risk, insights, qc] = await Promise.all([
-      fetch('api/conversations?limit=20' + shopQuery + searchQuery, {cache:'no-store'}).then(r => r.json()),
-      fetch('api/pending' + (shopQuery ? '?' + shopQuery.slice(1) : ''), {cache:'no-store'}).then(r => r.json()),
-      fetch('api/risk?limit=20' + shopQuery, {cache:'no-store'}).then(r => r.json()),
-      fetch('api/insights' + (shopQuery ? '?' + shopQuery.slice(1) : ''), {cache:'no-store'}).then(r => r.json()),
-      fetch('api/qc' + (shopQuery ? '?' + shopQuery.slice(1) : ''), {cache:'no-store'}).then(r => r.json()),
-    ]);
-    renderConversations(conv.data || []);
-    renderPending(pending.data || []);
-    renderRisk(risk.data || []);
-    renderInsights(insights || {});
-    renderQC(qc || {});
-    const needLogin = !!status.setup_mode || (status.online_shops || 0) === 0;
-    const banner = $('setup-banner');
-    if (banner) banner.style.display = needLogin ? 'flex' : 'none';
-  }catch(e){
-    $('conn-text').textContent = '面板连接失败';
-    $('conn-dot').className = 'dot err';
-  }
-  $('clock').textContent = new Date().toLocaleTimeString('zh-CN', {hour12:false});
-}
-
-const SIM_ACTIONS = {
-  keyword: ['命中话术', 'good'],
-  transfer: ['转人工', 'warn'],
-  filtered: ['合规拦截', 'bad'],
-  risk_blocked: ['风控拦截', 'bad'],
-  off_hours: ['非工作时间', 'info'],
-  default: ['默认回复', 'info'],
-  no_match: ['未命中', 'neutral'],
-  blacklisted: ['黑名单', 'bad']
-};
-const simFmt = v => Array.isArray(v) ? v.join('；') : (v && typeof v === 'object' ? JSON.stringify(v) : String(v ?? ''));
-
-function renderSim(data){
-  const out = $('sim-output');
-  if(!data || data.error){
-    out.innerHTML = '<div class="empty">测试失败：' + esc((data && data.error) || '服务返回为空') + '</div>';
-    return;
-  }
-  const meta = SIM_ACTIONS[data.action] || [data.action || '未知动作', 'neutral'];
-  const should = data.should_reply ? '<span class="tag good">自动发送</span>' : '<span class="tag warn">不自动发送</span>';
-  const content = String(data.content || '').trim();
-  const isTransfer = data.action === 'transfer';
-  const reasons = [];
-  if(data.reason) reasons.push(data.reason);
-  if(isTransfer && !data.violations?.length) reasons.push('售后/投诉/高风险问题会转人工，避免自动承诺。');
-  if(data.violations?.length) reasons.push('触发合规规则：' + data.violations.join('；'));
-  out.innerHTML = `
-    <div class="sim-top">
-      <span class="sim-action ${esc(meta[1])}">${esc(meta[0])}</span>
-      ${should}
-      <span class="tag neutral">${esc(data.reply_type || 'TEXT')}</span>
-      ${data.rule_id ? '<span class="tag info">规则 ' + esc(data.rule_id) + '</span>' : ''}
-    </div>
-    <div class="sim-block">
-      <div class="label">${content ? '会发送的内容' : '不会自动发送内容'}</div>
-      <div class="sim-content">${content ? esc(content) : '<span class="meta">' + (isTransfer ? '已转人工，客服接手处理。' : '本次没有自动回复内容。') + '</span>'}</div>
-    </div>
-    <dl class="sim-kv">
-      <dt>原因</dt><dd>${esc(reasons.join(' ') || '无')}</dd>
-      <dt>转接对象</dt><dd>${esc(simFmt(data.handoff) || '无')}</dd>
-      <dt>命中规则</dt><dd>${esc(data.rule_id || '未命中具体规则')}</dd>
-      <dt>合规检查</dt><dd>${esc(simFmt(data.compliance) || '无内容')}</dd>
-      <dt>违规项</dt><dd>${esc(simFmt(data.violations) || '无')}</dd>
-      <dt>店铺</dt><dd>${esc(data.shop_name || '当前店铺')}${data.shop_id ? '（' + esc(data.shop_id) + '）' : ''}</dd>
-    </dl>
-    <details class="sim-raw"><summary>查看原始 JSON</summary><pre>${esc(JSON.stringify(data, null, 2))}</pre></details>`;
-}
-
-async function simulate(){
-  const text = $('sim-input').value.trim();
-  if(!text) return;
-  const btn = $('sim-btn');
-  btn.disabled = true;
-  btn.textContent = '推理中…';
-  $('sim-output').innerHTML = '<div class="empty">推理中…</div>';
-  try{
-    const payload = {text};
-    if(selectedShop !== 'all') payload.shop = selectedShop;
-    const data = await fetch('api/simulate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)}).then(r => r.json());
-    renderSim(data);
-  }catch(e){
-    $('sim-output').innerHTML = '<div class="empty">测试失败：' + esc(e) + '</div>';
-  }finally{
-    btn.disabled = false;
-    btn.textContent = '运行测试';
-  }
-}
-
-$('shop-select').addEventListener('change', e => { selectedShop = e.target.value; load(); });
-$('copy-login-btn')?.addEventListener('click', () => {
-  switchView('shops');
-  toast('在「店铺与登录」里扫码或粘贴 Cookie，保存后自动生效');
-});
-$('setup-banner').addEventListener('click', (event) => {
-  if (event.target && event.target.id === 'banner-login-btn') switchView('shops');
-});
-$('banner-login-btn')?.addEventListener('click', () => switchView('shops'));
-$('guide-tips-btn')?.addEventListener('click', () => {
-  document.querySelector('.note')?.scrollIntoView({behavior:'smooth', block:'center'});
-});
-$('sim-btn').addEventListener('click', simulate);
-$('sim-input').addEventListener('keydown', e => { if(e.key === 'Enter') simulate(); });
-document.querySelectorAll('[data-sim-text]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    $('sim-input').value = btn.dataset.simText || '';
-    simulate();
-  });
-});
-$('conv-search-btn').addEventListener('click', load);
-$('conv-reset-btn').addEventListener('click', () => { $('conv-search').value = ''; load(); });
-$('conv-search').addEventListener('keydown', e => { if(e.key === 'Enter') load(); });
-
-
-// ===================== 网页设置中心 =====================
-const $q = (sel) => document.querySelector(sel);
-let currentView = 'overview';
-let shopsCache = { shops: [], capability: {} };
-let settingsCache = null;
-let keywordRows = [];
-let loginState = { shopId: '', mode: 'browser', sessionId: null, timer: null };
-
-async function apiGet(path) {
-  const resp = await fetch(path, {cache: 'no-store'});
-  let data = {};
-  try { data = await resp.json(); } catch (e) { data = {}; }
-  if (!resp.ok) throw new Error(data.error || ('请求失败（' + resp.status + '）'));
-  return data;
-}
-async function apiPost(path, payload) {
-  const resp = await fetch(path, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload || {})
-  });
-  let data = {};
-  try { data = await resp.json(); } catch (e) { data = {}; }
-  if (!resp.ok) throw new Error(data.error || ('操作失败（' + resp.status + '）'));
-  return data;
-}
-let toastTimer = null;
-function toast(message, type) {
-  const el = $('toast');
-  el.textContent = message;
-  el.className = 'toast show ' + (type || 'ok');
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = 'toast'; }, 4200);
-}
-function switchView(name) {
-  currentView = name;
-  try { history.replaceState(null, '', '#' + name); } catch (e) {}
-  document.querySelectorAll('#tabs .tab').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.view === name);
-  });
-  document.querySelectorAll('.view').forEach(view => {
-    view.classList.toggle('active', view.id === 'view-' + name);
-  });
-  if (name === 'shops') loadShops();
-  if (name === 'settings') loadSettings();
-  if (name === 'content') loadContent();
-  window.scrollTo({top: 0, behavior: 'smooth'});
-}
-document.querySelectorAll('#tabs .tab').forEach(btn => {
-  btn.addEventListener('click', () => switchView(btn.dataset.view));
-});
-
-// ---------- 店铺与登录 ----------
-async function loadShops() {
-  try {
-    shopsCache = await apiGet('api/shops');
-    renderShopCards(shopsCache);
-  } catch (e) {
-    $('shop-cards').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
-  }
-}
-function renderShopCards(payload) {
-  const shops = payload.shops || [];
-  const cap = payload.capability || {};
-  renderChromeCard(cap);
-  const box = $('shop-cards');
-  if (!shops.length) {
-    box.innerHTML = '<div class="empty">还没有店铺，先在下面添加一个</div>';
-    return;
-  }
-  let loginHint;
-  if (cap.qr_login && !cap.browser_login) {
-    loginHint = '服务器没有桌面，但已安装 Chrome：点店铺卡片「服务器扫码登录」会显示二维码，' +
-      '用手机拼多多商家版 App 扫码即可；也可以本机登录后导出登录态导入。';
-  } else if (!cap.chrome_found) {
-    loginHint = '当前环境没有检测到 Chrome：可以点右侧「运行环境」安装，' +
-      '或在本机登录后「导出登录态」→ 服务器「导入登录态」，也可以粘贴 Cookie。';
-  } else {
-    loginHint = cap.message || '当前无法直接打开登录窗口：请用粘贴 Cookie 或导入登录态。';
-  }
-  const noChromeNotice = cap.browser_login ? '' :
-    '<div class="setup-banner" style="grid-column:1/-1;margin:0 0 4px">' +
-    '<div class="txt"><strong>登录提示：</strong>' + loginHint + '</div></div>';
-  box.innerHTML = noChromeNotice + shops.map(shop => {
-    const runtime = shop.runtime || {};
-    const channel = runtime.channel || {};
-    const connected = !!channel.connected;
-    const online = channel.online;
-    const tone = !shop.enabled ? 'neutral'
-      : (connected ? (online === false ? 'warn' : 'good') : (shop.cookie_saved ? 'warn' : 'bad'));
-    const statusText = !shop.enabled ? '已停用'
-      : (connected ? (online === false ? '已连接 · 待授权' : (online === true ? '在线接待' : '已连接'))
-        : (shop.cookie_saved ? '等待重连' : '未登录'));
-    const loginText = shop.cookie_saved
-      ? ('已保存登录态' + (shop.cookie_age_hours != null ? '（' + shop.cookie_age_hours + ' 小时前）' : ''))
-      : '还没有登录';
-    const browserDisabled = cap.browser_login ? '' : 'disabled title="当前环境没有桌面 Chrome，请用服务器扫码或粘贴 Cookie"';
-    const loginButton = cap.browser_login
-      ? '<button class="small" data-act="browser" data-shop="' + esc(shop.id) + '">扫码登录</button>'
-      : (cap.qr_login
-        ? '<button class="small" data-act="qr" data-shop="' + esc(shop.id) + '">服务器扫码登录</button>'
-        : '<button class="small" data-act="browser" data-shop="' + esc(shop.id) + '" ' + browserDisabled + '>扫码登录</button>');
-    const exportDisabled = shop.cookie_saved ? '' : 'disabled title="先扫码登录或粘贴 Cookie，再导出登录态"';
-    const reconnect = connected ? '' : '<button class="ghost small" data-act="reload" data-shop="' + esc(shop.id) + '">重连</button>';
-    return '<div class="shop-card ' + (connected ? 'logged' : (shop.enabled ? 'offline' : 'disabled')) + '">' +
-      '<div class="row1"><div><h4>' + esc(shop.name) + '</h4><div class="sid">店铺 ID：' + esc(shop.id) + '</div></div>' +
-      '<span class="tag ' + tone + '">' + statusText + '</span></div>' +
-      '<div class="meta">' + esc(loginText) + '<br/>连接状态：' +
-        esc(connected ? (online === false ? '已连接长连接，但客服权限未开通' : (online === true ? '已连接，在线接待' : '已连接长连接'))
-          : '未连接') + '</div>' +
-      '<div class="actions">' +
-      loginButton +
-      '<button class="ghost small" data-act="cookie" data-shop="' + esc(shop.id) + '">粘贴 Cookie</button>' +
-      '<button class="ghost small" data-act="export" data-shop="' + esc(shop.id) + '" ' + exportDisabled + '>导出登录态</button>' +
-      '<button class="ghost small" data-act="import" data-shop="' + esc(shop.id) + '">导入登录态</button>' +
-      reconnect +
-      '<button class="ghost small" data-act="' + (shop.enabled ? 'disable' : 'enable') + '" data-shop="' + esc(shop.id) + '">' + (shop.enabled ? '停用' : '启用') + '</button>' +
-      '<button class="ghost small" data-act="delete" data-shop="' + esc(shop.id) + '">删除</button>' +
-      '</div></div>';
-  }).join('');
-  box.querySelectorAll('button[data-act]').forEach(btn => {
-    btn.addEventListener('click', () => shopAction(btn.dataset.act, btn.dataset.shop));
-  });
-}
-async function shopAction(act, shopId) {
-  try {
-    if (act === 'browser') {
-      openLoginModal(shopId, 'browser');
-    } else if (act === 'cookie') {
-      openLoginModal(shopId, 'cookie');
-    } else if (act === 'qr') {
-      openLoginModal(shopId, 'qr');
-    } else if (act === 'export') {
-      openExportModal(shopId);
-    } else if (act === 'import') {
-      openImportModal(shopId);
-    } else if (act === 'reload') {
-      const result = await apiPost('api/service/reload', {});
-      toast(result.online_shops > 0 ? '已重新连接店铺' : '已重新加载，但店铺还没登录', result.online_shops > 0 ? 'ok' : 'err');
-      await loadShops(); load();
-    } else if (act === 'enable' || act === 'disable') {
-      const result = await apiPost('api/shops/update', {shop_id: shopId, enabled: act === 'enable'});
-      renderShopCards({shops: result.shops, capability: shopsCache.capability});
-      toast(act === 'enable' ? '店铺已启用' : '店铺已停用');
-      load();
-    } else if (act === 'delete') {
-      if (!confirm('确定删除店铺「' + shopId + '」吗？登录态文件不会自动删除。')) return;
-      const result = await apiPost('api/shops/delete', {shop_id: shopId});
-      renderShopCards({shops: result.shops, capability: shopsCache.capability});
-      toast('店铺已删除');
-      load();
-    }
-  } catch (e) {
-    toast(e.message, 'err');
-  }
-}
-
-// ---------- 退出登录 / 地址栏令牌清理 ----------
-$('logout-btn')?.addEventListener('click', async () => {
-  try { await apiPost('api/auth/logout', {}); } catch (e) { /* 忽略网络错误，直接回登录页 */ }
-  location.replace('./');
-});
-try {
-  const current = new URL(location.href);
-  if (current.searchParams.has('token')) {
-    current.searchParams.delete('token');
-    const query = current.searchParams.toString();
-    history.replaceState(null, '', current.pathname + (query ? '?' + query : '') + current.hash);
-  }
-} catch (e) { /* 老浏览器忽略 */ }
-
-// ---------- 运行环境 · Chrome ----------
-function renderChromeCard(cap) {
-  const state = $('chrome-state');
-  if (!state) return;
-  const help = $('chrome-help');
-  const installBtn = $('chrome-install-btn');
-  const progress = $('chrome-progress');
-  if (!cap) return;
-  if (cap.browser_login) {
-    state.textContent = '可用';
-    help.innerHTML = '已检测到 Chrome：<br/><span style="word-break:break-all">' +
-      esc(cap.chrome_path || cap.chrome || '') + '</span>' +
-      (cap.chrome_version ? '<br/>版本：' + esc(cap.chrome_version) : '');
-    installBtn.style.display = 'none';
-  } else if (cap.chrome_found) {
-    if (cap.qr_login) {
-      state.textContent = '可二维码登录';
-      help.textContent = '服务器没有桌面，但已安装 Chrome：在店铺卡片点「服务器扫码登录」，' +
-        '面板会显示二维码，用手机拼多多商家版 App 扫码即可。';
-    } else {
-      state.textContent = '已安装 · 不可用';
-      help.textContent = cap.message ||
-        '已检测到 Chrome，但当前无法启动；请安装运行库或使用导入登录态。';
-    }
-    installBtn.style.display = 'none';
-  } else {
-    state.textContent = '未检测到';
-    if (cap.display_available === false) {
-      help.textContent = '当前服务器没有图形界面（DISPLAY），即使安装 Chrome 也无法弹窗扫码。' +
-        '推荐在本机登录后「导出登录态」，再到服务器「导入登录态」；也可以直接粘贴 Cookie。';
-      installBtn.style.display = 'none';
-    } else {
-      help.textContent = '当前电脑没有检测到 Chrome。可以一键下载（约 150MB，无需 root），' +
-        '或在本机登录后「导出登录态」到服务器「导入登录态」。';
-      installBtn.style.display = cap.install_supported ? '' : 'none';
-      installBtn.disabled = false;
-      installBtn.textContent = '一键下载 Chrome';
-    }
-  }
-  if (cap.browser_login && progress) progress.style.display = 'none';
-}
-
-async function refreshChromeStatus() {
-  try {
-    const cap = await apiGet('api/login/capability');
-    renderChromeCard(cap);
-  } catch (e) {
-    const state = $('chrome-state');
-    if (state) state.textContent = '检测失败';
-  }
-}
-
-function pollChromeInstall() {
-  setTimeout(async () => {
-    const progress = $('chrome-progress');
-    const installBtn = $('chrome-install-btn');
-    try {
-      const session = await apiGet('api/login/chrome/session');
-      progress.style.display = '';
-      progress.textContent = session.message + (session.percent != null ? '（' + session.percent + '%）' : '');
-      if (session.state === 'success') {
-        toast('Chrome 下载完成，已可以使用扫码登录');
-        installBtn.disabled = false;
-        await refreshChromeStatus();
-        await loadShops();
-        return;
-      }
-      if (session.state === 'failed' || session.state === 'idle') {
-        if (session.state === 'failed') toast(session.message || 'Chrome 下载失败', 'err');
-        installBtn.disabled = false;
-        installBtn.textContent = '重新下载 Chrome';
-        return;
-      }
-      pollChromeInstall();
-    } catch (e) {
-      progress.textContent = '查询下载进度失败：' + e.message;
-      installBtn.disabled = false;
-    }
-  }, 1500);
-}
-
-$('chrome-refresh-btn')?.addEventListener('click', refreshChromeStatus);
-$('chrome-install-btn')?.addEventListener('click', async () => {
-  const installBtn = $('chrome-install-btn');
-  const progress = $('chrome-progress');
-  installBtn.disabled = true;
-  installBtn.textContent = '正在下载…';
-  progress.style.display = '';
-  progress.textContent = '正在准备下载 Chrome（约 150MB，请保持页面打开）…';
-  try {
-    await apiPost('api/login/chrome/install', {});
-    pollChromeInstall();
-  } catch (e) {
-    progress.textContent = '下载失败：' + e.message;
-    installBtn.disabled = false;
-    installBtn.textContent = '重新下载 Chrome';
-    toast(e.message, 'err');
-  }
-});
-
-// ---------- 登录弹窗 ----------
-function openLoginModal(shopId, mode) {
-  loginState = { shopId: shopId, mode: mode, sessionId: null, timer: null };
-  $('login-title').textContent = '登录店铺：' + shopId;
-  $('login-modal').classList.add('show');
-  $('login-state').textContent = '等待操作…';
-  ['login-step-browser', 'login-step-scan', 'login-step-save'].forEach(id => {
-    const el = $(id); if (el) el.className = 'login-step';
-  });
-  const qrImage = $('login-qr-image');
-  if (qrImage) { qrImage.src = ''; qrImage.style.display = 'none'; }
-  if ($('login-qr-state')) $('login-qr-state').textContent = '还没有生成二维码';
-  if ($('start-qr-login-btn')) $('start-qr-login-btn').disabled = false;
-  if ($('refresh-qr-login-btn')) $('refresh-qr-login-btn').disabled = false;
-  const qrSwitch = $('switch-qr-login');
-  if (qrSwitch) qrSwitch.style.display = (shopsCache.capability && shopsCache.capability.qr_login) ? '' : 'none';
-  setLoginMode(mode);
-}
-function closeLoginModal() {
-  $('login-modal').style.display = 'none';
-  if (loginState.timer) clearTimeout(loginState.timer);
-  loginState.timer = null;
-  const sessionId = loginState.sessionId;
-  loginState.sessionId = '';
-  if (sessionId && loginState.mode === 'qr') {
-    apiPost('api/login/qr/cancel', {session_id: sessionId}).catch(() => {});
-  }
-}
-function setLoginMode(mode) {
-  loginState.mode = mode;
-  $('login-browser-panel').style.display = mode === 'browser' ? '' : 'none';
-  $('login-cookie-panel').style.display = mode === 'cookie' ? '' : 'none';
-  $('login-qr-panel').style.display = mode === 'qr' ? '' : 'none';
-  $('switch-browser-login').classList.toggle('ghost', mode !== 'browser');
-  $('switch-cookie-login').classList.toggle('ghost', mode !== 'cookie');
-  $('switch-qr-login').classList.toggle('ghost', mode !== 'qr');
-}
-$('login-close')?.addEventListener('click', closeLoginModal);
-$('login-modal')?.addEventListener('click', (e) => { if (e.target === $('login-modal')) closeLoginModal(); });
-$('switch-browser-login')?.addEventListener('click', () => setLoginMode('browser'));
-$('switch-cookie-login')?.addEventListener('click', () => setLoginMode('cookie'));
-$('switch-qr-login')?.addEventListener('click', () => setLoginMode('qr'));
-$('start-browser-login-btn')?.addEventListener('click', async () => {
-  try {
-    const stepBrowser = $('login-step-browser');
-    if (stepBrowser) stepBrowser.className = 'login-step active';
-    $('login-state').textContent = '正在打开 Chrome 登录窗口…';
-    const session = await apiPost('api/login/browser', {shop_id: loginState.shopId});
-    loginState.sessionId = session.session_id;
-    $('login-state').textContent = '已打开登录窗口，请在 Chrome 中扫码登录（完成后会自动保存）';
-    if (stepBrowser) stepBrowser.className = 'login-step done';
-    const scan = $('login-step-scan'); if (scan) scan.className = 'login-step active';
-    pollLogin();
-  } catch (e) {
-    $('login-state').textContent = '无法打开浏览器：' + e.message + '。请改用「粘贴 Cookie」。';
-    toast(e.message, 'err');
-  }
-});
-function pollLogin() {
-  if (!loginState.sessionId) return;
-  loginState.timer = setTimeout(async () => {
-    try {
-      const session = await apiGet('api/login/sessions/' + loginState.sessionId);
-      if (session.state === 'success') {
-        const scan = $('login-step-scan'); if (scan) scan.className = 'login-step done';
-        const save = $('login-step-save'); if (save) save.className = 'login-step active';
-        $('login-state').textContent = '登录成功，正在应用登录态…';
-        await apiPost('api/service/reload', {});
-        const save2 = $('login-step-save'); if (save2) save2.className = 'login-step done';
-        toast('登录成功，店铺已上线');
-        closeLoginModal();
-        await loadShops(); load();
-      } else if (session.state === 'failed') {
-        const scan = $('login-step-scan'); if (scan) scan.className = 'login-step fail';
-        $('login-state').textContent = '登录失败：' + session.message + '。可以重试，或改用粘贴 Cookie。';
-      } else {
-        $('login-state').textContent = '等待扫码登录…（' + session.elapsed_seconds + ' 秒）';
-        pollLogin();
-      }
-    } catch (e) {
-      $('login-state').textContent = '查询登录状态失败：' + e.message;
-    }
-  }, 1500);
-}
-async function startQrLogin(force) {
-  const button = $('start-qr-login-btn');
-  const refreshBtn = $('refresh-qr-login-btn');
-  button.disabled = true;
-  refreshBtn.disabled = true;
-  if (force && loginState.sessionId) {
-    try {
-      await apiPost('api/login/qr/cancel', {session_id: loginState.sessionId});
-    } catch (e) { /* 旧会话可能已结束 */ }
-    loginState.sessionId = '';
-    if (loginState.timer) clearTimeout(loginState.timer);
-  }
-  $('login-qr-state').textContent = force ? '正在结束旧会话并生成新二维码…' : '正在启动服务器 Chrome，请稍候…';
-  try {
-    const session = await apiPost('api/login/qr', {shop_id: loginState.shopId});
-    loginState.sessionId = session.session_id;
-    if (session.reused) {
-      $('login-qr-state').textContent = '已恢复上一次的二维码；如无法扫描请点「重新生成二维码」';
-    } else {
-      $('login-qr-state').textContent = session.message || '正在生成二维码…';
-    }
-    pollQrLogin();
-  } catch (e) {
-    $('login-qr-state').textContent = '启动失败：' + e.message + '；可点「重新生成二维码」重试';
-    button.disabled = false;
-    refreshBtn.disabled = false;
-    toast(e.message, 'err');
-  }
-}
-
-$('start-qr-login-btn')?.addEventListener('click', () => startQrLogin(false));
-$('refresh-qr-login-btn')?.addEventListener('click', () => startQrLogin(true));
-
-function pollQrLogin() {
-  if (!loginState.sessionId) return;
-  loginState.timer = setTimeout(async () => {
-    try {
-      const session = await apiGet('api/login/sessions/' + loginState.sessionId);
-      const image = $('login-qr-image');
-      if (session.qr_image) {
-        image.src = 'data:image/png;base64,' + session.qr_image;
-        image.style.display = 'block';
-      }
-      $('login-qr-state').textContent = session.message +
-        (session.remaining_seconds != null ? '（剩余 ' + Math.round(session.remaining_seconds) + ' 秒）' : '');
-      if (session.state === 'success') {
-        $('login-qr-state').textContent = '登录成功，正在应用登录态…';
-        loginState.sessionId = '';
-        await apiPost('api/service/reload', {});
-        toast('扫码登录成功，店铺已上线');
-        closeLoginModal();
-        await loadShops(); load();
-      } else if (session.state === 'failed' || session.state === 'cancelled') {
-        $('login-qr-state').textContent = (session.message || '扫码登录未完成') +
-          '；点「重新生成二维码」可以重新开始';
-        $('start-qr-login-btn').disabled = false;
-        $('refresh-qr-login-btn').disabled = false;
-        loginState.sessionId = '';
-        if (session.state === 'failed') toast(session.message || '扫码登录失败', 'err');
-      } else {
-        pollQrLogin();
-      }
-    } catch (e) {
-      $('login-qr-state').textContent = '查询二维码状态失败：' + e.message;
-      $('start-qr-login-btn').disabled = false;
-    }
-  }, 1500);
-}
-
-$('save-cookie-btn')?.addEventListener('click', async () => {
-  const cookie = $('login-cookie-text').value.trim();
-  if (!cookie) { toast('请先粘贴 Cookie', 'err'); return; }
-  try {
-    $('login-state').textContent = '正在校验并保存 Cookie…';
-    const result = await apiPost('api/login/cookie', {shop_id: loginState.shopId, cookie: cookie});
-    let message = '登录成功，已保存 ' + result.cookies + ' 个 Cookie';
-    if (result.warnings && result.warnings.length) message += '（注意：' + result.warnings[0] + '）';
-    toast(message);
-    closeLoginModal();
-    await loadShops(); load();
-  } catch (e) {
-    $('login-state').textContent = '登录失败：' + e.message;
-    toast(e.message, 'err');
-  }
-});
-// ---------- 登录态导出 / 导入（本机登录 → 服务器免 Chrome） ----------
-let exportData = null;
-let importShopId = '';
-
-async function copyPlainText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch (e) {
-    const helper = document.createElement('textarea');
-    helper.value = text;
-    helper.style.position = 'fixed';
-    helper.style.opacity = '0';
-    document.body.appendChild(helper);
-    helper.select();
-    try { return document.execCommand('copy'); } finally { helper.remove(); }
-  }
-}
-
-function openExportModal(shopId) {
-  exportData = null;
-  $('export-title').textContent = '导出登录态 · ' + shopId;
-  $('export-code').value = '';
-  $('export-state').textContent = '正在读取登录态…';
-  $('export-modal').classList.add('show');
-  apiGet('api/login/export?shop_id=' + encodeURIComponent(shopId))
-    .then(result => {
-      exportData = result;
-      $('export-code').value = result.code;
-      $('export-state').textContent =
-        '已保存 ' + result.cookies + ' 个 Cookie（' + (result.saved_at || '时间未知') + '）。' +
-        '把登录码或文件带到服务器面板的「导入登录态」即可，' + result.warning;
-    })
-    .catch(err => {
-      $('export-state').textContent = '导出失败：' + err.message;
-      toast(err.message, 'err');
-    });
-}
-
-function closeExportModal() {
-  $('export-modal').classList.remove('show');
-}
-
-$('export-close')?.addEventListener('click', closeExportModal);
-$('export-modal')?.addEventListener('click', (event) => {
-  if (event.target === $('export-modal')) closeExportModal();
-});
-$('export-copy-btn')?.addEventListener('click', async () => {
-  if (!exportData) { toast('还没有读取到登录态', 'err'); return; }
-  const button = $('export-copy-btn');
-  const ok = await copyPlainText($('export-code').value);
-  if (ok) {
-    button.textContent = '已复制 ✓';
-    toast('登录码已复制，粘贴到服务器面板即可');
-    setTimeout(() => { button.textContent = '复制登录码'; }, 2500);
-  } else {
-    $('export-code').select();
-    toast('复制失败，请手动全选复制', 'err');
-  }
-});
-$('export-download-btn')?.addEventListener('click', () => {
-  if (!exportData) { toast('还没有读取到登录态', 'err'); return; }
-  const blob = new Blob([exportData.file_text], {type: 'application/json;charset=utf-8'});
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = exportData.filename || ('pdd-login-' + exportData.shop_id + '.json');
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 3000);
-  toast('登录态文件已下载');
-});
-
-function openImportModal(shopId) {
-  importShopId = shopId;
-  $('import-title').textContent = '导入登录态 · ' + shopId;
-  $('import-text').value = '';
-  $('import-file').value = '';
-  $('import-state').textContent = '等待导入…';
-  $('import-modal').classList.add('show');
-}
-
-function closeImportModal() {
-  $('import-modal').classList.remove('show');
-}
-
-$('import-close')?.addEventListener('click', closeImportModal);
-$('import-modal')?.addEventListener('click', (event) => {
-  if (event.target === $('import-modal')) closeImportModal();
-});
-$('import-file')?.addEventListener('change', (event) => {
-  const file = event.target.files && event.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    $('import-text').value = String(reader.result || '');
-    $('import-state').textContent = '已选择文件：' + file.name;
-  };
-  reader.onerror = () => { $('import-state').textContent = '读取文件失败，请直接粘贴登录码'; };
-  reader.readAsText(file, 'utf-8');
-});
-$('import-btn')?.addEventListener('click', async () => {
-  const text = $('import-text').value.trim();
-  if (!text) { toast('请先粘贴登录码，或选择导出的登录态文件', 'err'); return; }
-  const button = $('import-btn');
-  button.disabled = true;
-  $('import-state').textContent = '正在校验并导入登录态…';
-  try {
-    const result = await apiPost('api/login/import', {shop_id: importShopId, text: text});
-    let message = '导入成功，已保存 ' + result.cookies + ' 个 Cookie';
-    if (result.session_valid) message += '，登录态有效';
-    if (result.warnings && result.warnings.length) message += '（' + result.warnings[0] + '）';
-    $('import-state').textContent = message;
-    toast('登录态已导入，店铺正在上线');
-    closeImportModal();
-    await loadShops(); load();
-  } catch (e) {
-    $('import-state').textContent = '导入失败：' + e.message;
-    toast(e.message, 'err');
-  } finally {
-    button.disabled = false;
-  }
-});
-
-$('add-shop-btn')?.addEventListener('click', async () => {
-  const id = $('new-shop-id').value.trim();
-  const name = $('new-shop-name').value.trim();
-  if (!id) { toast('填写店铺 ID，例如 shop-a', 'err'); return; }
-  try {
-    const result = await apiPost('api/shops/add', {id: id, name: name || id});
-    $('new-shop-id').value = ''; $('new-shop-name').value = '';
-    renderShopCards({shops: result.shops, capability: shopsCache.capability});
-    toast('店铺已添加，现在可以登录了');
-    load();
-  } catch (e) { toast(e.message, 'err'); }
-});
-$('shops-refresh')?.addEventListener('click', () => { loadShops(); load(); });
-
-// ---------- 系统设置 ----------
-async function loadSettings() {
-  try {
-    const data = await apiGet('api/settings');
-    settingsCache = data.settings;
-    fillSettings(data.settings);
-    $('settings-state').textContent = '修改完记得点「保存并生效」。';
-  } catch (e) {
-    toast('加载设置失败：' + e.message, 'err');
-  }
-}
-function fillSettings(s) {
-  if (!s) return;
-  const llm = s.llm || {}, behavior = s.behavior || {}, bh = s.business_hours || {};
-  const alerts = s.alerts || {}, server = s.server || {};
-  $('set-llm-enabled').checked = !!llm.enabled;
-  $('set-llm-base').value = llm.base_url || '';
-  $('set-llm-model').value = llm.model || '';
-  $('set-llm-key').value = '';
-  $('set-llm-key').placeholder = llm.api_key_set ? ('已配置' + (llm.api_key_hint || '') + '，留空不修改') : 'sk-...';
-  $('set-llm-tokens').value = llm.max_tokens || 400;
-  $('set-llm-temp').value = llm.temperature == null ? 0.6 : llm.temperature;
-  $('llm-state').textContent = llm.enabled ? (llm.api_key_set ? 'AI 已启用，Key 已配置' : 'AI 已启用，但还没填 Key') : 'AI 未启用';
-  $('set-default-reply').value = behavior.default_reply || '';
-  $('set-no-match').value = behavior.no_match || 'human';
-  $('set-max-chars').value = behavior.max_reply_chars || 180;
-  $('set-delay').value = behavior.reply_delay_seconds == null ? 2 : behavior.reply_delay_seconds;
-  $('set-jitter').value = behavior.reply_delay_jitter == null ? 2 : behavior.reply_delay_jitter;
-  $('set-takeover').value = behavior.human_takeover_minutes == null ? 15 : behavior.human_takeover_minutes;
-  $('set-max-replies').value = behavior.max_auto_replies_per_conversation || 12;
-  $('set-bh-enabled').checked = !!bh.enabled;
-  $('set-bh-start').value = bh.start || '09:00';
-  $('set-bh-end').value = bh.end || '22:00';
-  $('set-bh-reply').value = bh.off_hours_reply || '';
-  $('set-alerts-enabled').checked = !!alerts.enabled;
-  $('set-alert-format').value = alerts.format || 'dingtalk';
-  $('set-alert-webhook').value = '';
-  $('set-alert-webhook').placeholder = alerts.webhook_set ? ('已配置' + (alerts.webhook_hint || '') + '，留空不修改') : 'https://...';
-  $('set-alert-offline').value = alerts.offline_after_seconds || 120;
-  $('alert-state').textContent = alerts.enabled ? (alerts.webhook_set ? '告警已启用' : '告警已启用，但还没填 Webhook') : '告警未启用';
-  $('set-server-port').value = server.port || 38617;
-  $('set-server-host').value = server.host || '127.0.0.1';
-  $('set-server-token').value = '';
-  $('set-server-token').placeholder = server.auth_required ? '已设置访问令牌，留空不修改' : '未设置（仅本机访问时可不设）';
-}
-$('reload-settings-btn')?.addEventListener('click', () => loadSettings());
-$('save-settings-btn')?.addEventListener('click', async () => {
-  const payload = {
-    llm: {
-      enabled: $('set-llm-enabled').checked,
-      base_url: $('set-llm-base').value.trim(),
-      model: $('set-llm-model').value.trim(),
-      max_tokens: Number($('set-llm-tokens').value || 400),
-      temperature: Number($('set-llm-temp').value || 0.6)
-    },
-    behavior: {
-      default_reply: $('set-default-reply').value,
-      no_match: $('set-no-match').value,
-      max_reply_chars: Number($('set-max-chars').value || 180),
-      reply_delay_seconds: Number($('set-delay').value || 0),
-      reply_delay_jitter: Number($('set-jitter').value || 0),
-      human_takeover_minutes: Number($('set-takeover').value || 0),
-      max_auto_replies_per_conversation: Number($('set-max-replies').value || 12)
-    },
-    business_hours: {
-      enabled: $('set-bh-enabled').checked,
-      start: $('set-bh-start').value.trim(),
-      end: $('set-bh-end').value.trim()
-    },
-    alerts: {
-      enabled: $('set-alerts-enabled').checked,
-      format: $('set-alert-format').value,
-      offline_after_seconds: Number($('set-alert-offline').value || 120)
-    },
-    server: {
-      port: Number($('set-server-port').value || 38617),
-      host: $('set-server-host').value.trim()
-    }
-  };
-  const key = $('set-llm-key').value.trim();
-  if (key) payload.llm.api_key = key;
-  const webhook = $('set-alert-webhook').value.trim();
-  if (webhook) payload.alerts.webhook_url = webhook;
-  const token = $('set-server-token').value.trim();
-  if (token) payload.server.auth_token = token;
-  try {
-    $('settings-state').textContent = '正在保存并应用…';
-    const result = await apiPost('api/settings', payload);
-    settingsCache = result.settings;
-    fillSettings(result.settings);
-    $('settings-state').textContent = result.restart_required
-      ? '已保存。端口/令牌需要重启程序后生效；其它设置已生效。'
-      : '已保存并生效 ✅';
-    toast(result.restart_required ? '已保存（端口/令牌需重启生效）' : '设置已保存并生效');
-    load();
-  } catch (e) {
-    $('settings-state').textContent = '保存失败：' + e.message;
-    toast(e.message, 'err');
-  }
-});
-$('test-llm-btn')?.addEventListener('click', async () => {
-  $('llm-state').textContent = '正在测试…';
-  try {
-    const result = await apiPost('api/settings/test-llm', {});
-    $('llm-state').textContent = '连接成功（' + result.model + '）：' + result.reply;
-    toast('AI 连接成功');
-  } catch (e) {
-    $('llm-state').textContent = '连接失败：' + e.message;
-    toast(e.message, 'err');
-  }
-});
-$('test-alert-btn')?.addEventListener('click', async () => {
-  $('alert-state').textContent = '正在发送…';
-  try {
-    await apiPost('api/settings/test-alert', {});
-    $('alert-state').textContent = '测试告警已发送，请查看群消息';
-    toast('测试告警已发送');
-  } catch (e) {
-    $('alert-state').textContent = '发送失败：' + e.message;
-    toast(e.message, 'err');
-  }
-});
-
-// ---------- 话术与知识库 ----------
-let styleOptions = null;
-let selectedStyle = 'warm';
-
-async function loadContent() {
-  try {
-    const persona = await apiGet('api/content/persona');
-    $('persona-text').value = persona.text || '';
-    $('persona-state').textContent = '已加载';
-    const knowledge = await apiGet('api/content/knowledge');
-    renderKnowledgeFiles(knowledge.files || []);
-    if ((knowledge.files || []).length) {
-      await openKnowledgeFile(knowledge.files[0].name);
-    }
-    const rules = await apiGet('api/rules/keywords');
-    keywordRows = rules.rules || [];
-    renderKeywords();
-    await loadStyleOptions();
-  } catch (e) {
-    toast('加载话术/知识库失败：' + e.message, 'err');
-  }
-}
-
-async function loadStyleOptions() {
-  try {
-    styleOptions = await apiGet('api/content/style/options');
-    renderStyleOptions(styleOptions);
-  } catch (e) {
-    const grid = $('style-grid');
-    if (grid) grid.innerHTML = '<div class="empty">风格选项加载失败：' + esc(e.message) + '</div>';
-  }
-}
-
-function renderStyleOptions(data) {
-  const grid = $('style-grid');
-  const presets = data.presets || [];
-  if (!presets.length) { grid.innerHTML = '<div class="empty">暂时没有可用风格</div>'; return; }
-  if (!presets.some(item => item.id === selectedStyle)) selectedStyle = presets[0].id;
-  grid.innerHTML = presets.map(item =>
-    '<button type="button" class="style-tile ' + (item.id === selectedStyle ? 'active' : '') + '" data-style="' + esc(item.id) + '">' +
-    '<span class="name"><span class="dot3" style="background:' + esc(item.color || '#2563eb') + '"></span>' + esc(item.name) + '</span>' +
-    '<span class="desc">' + esc(item.tagline || item.description || '') + '</span></button>'
-  ).join('');
-  grid.querySelectorAll('.style-tile').forEach(btn => {
-    btn.addEventListener('click', () => {
-      selectedStyle = btn.dataset.style;
-      grid.querySelectorAll('.style-tile').forEach(item => item.classList.toggle('active', item === btn));
-      const preset = (styleOptions.presets || []).find(item => item.id === selectedStyle);
-      if (preset) $('style-state').textContent = '已选择「' + preset.name + '」，点下方按钮应用';
-    });
-  });
-  const typeSelect = $('style-shop-type');
-  if (typeSelect && !typeSelect.options.length) {
-    (data.shop_types || []).forEach(value => typeSelect.add(new Option(value, value)));
-  }
-  const addressSelect = $('style-address');
-  if (addressSelect && !addressSelect.options.length) {
-    (data.addresses || []).forEach(item => addressSelect.add(new Option(item.label, item.id)));
-  }
-  const emojiSelect = $('style-emoji');
-  if (emojiSelect && !emojiSelect.options.length) {
-    (data.emojis || []).forEach(item => emojiSelect.add(new Option(item.label, item.id)));
-    emojiSelect.value = 'some';
-  }
-  const nameInput = $('style-shop-name');
-  if (nameInput && !nameInput.value && currentShops.length) {
-    nameInput.value = currentShops[0].shop_name || currentShops[0].name || '';
-  }
-  const preset = (styleOptions.presets || []).find(item => item.id === selectedStyle);
-  if (preset && $('style-state').textContent === '选择一种风格即可') {
-    $('style-state').textContent = '已选择「' + preset.name + '」，点下方按钮应用';
-  }
-}
-
-$('style-apply-btn')?.addEventListener('click', async () => {
-  const button = $('style-apply-btn');
-  const resultBox = $('style-result');
-  if (!styleOptions) { toast('风格选项还没加载完，请稍后再试', 'err'); return; }
-  button.disabled = true;
-  button.textContent = '正在生成…';
-  $('style-state').textContent = '正在生成客服人设和默认回复…';
-  try {
-    const result = await apiPost('api/content/style/apply', {
-      style: selectedStyle,
-      shop_name: $('style-shop-name').value.trim(),
-      shop_type: $('style-shop-type').value,
-      address: $('style-address').value,
-      emoji: $('style-emoji').value,
-      examples: $('style-examples').value
-    });
-    $('persona-text').value = result.persona || '';
-    $('persona-state').textContent = '已由一键风格更新';
-    $('style-state').textContent = '✅ 已应用「' + result.style_name + '」' +
-      (result.backup ? '（原人设已备份）' : '');
-    resultBox.style.display = '';
-    resultBox.innerHTML = '<b>已自动完成：</b><br/>' +
-      '· 生成并保存客服人设（' + (result.persona || '').length + ' 字）<br/>' +
-      '· 默认回复：' + esc(result.default_reply || '') + '<br/>' +
-      '· 单条字数上限：' + (result.max_chars || '') + ' 字' +
-      (result.warnings && result.warnings.length ? '<br/>⚠️ ' + esc(result.warnings.join('；')) : '') +
-      '<div class="style-preview" style="margin-top:10px">' + esc((result.persona || '').slice(0, 600)) + '</div>';
-    toast('AI 客服风格已一键适配');
-  } catch (e) {
-    $('style-state').textContent = '应用失败：' + e.message;
-    toast(e.message, 'err');
-  } finally {
-    button.disabled = false;
-    button.textContent = '一键适配并保存';
-  }
-});
-
-$('guide-style-btn')?.addEventListener('click', () => {
-  switchView('content');
-  setTimeout(() => {
-    const card = $('style-card');
-    if (card) card.scrollIntoView({behavior: 'smooth', block: 'start'});
-  }, 200);
-});
-function renderKnowledgeFiles(files) {
-  const box = $('knowledge-files');
-  if (!files.length) { box.innerHTML = '<div class="empty">还没有知识库文件</div>'; return; }
-  box.innerHTML = files.map(file => '<div class="file-item" data-file="' + esc(file.name) + '">' +
-    '<span>' + esc(file.name) + '</span><span class="meta">' + file.size + ' 字节 · ' + esc(file.modified_at) + '</span></div>').join('');
-  box.querySelectorAll('.file-item').forEach(item => {
-    item.addEventListener('click', () => openKnowledgeFile(item.dataset.file));
-  });
-}
-async function openKnowledgeFile(name) {
-  try {
-    const data = await apiGet('api/content/knowledge?file=' + encodeURIComponent(name));
-    $('knowledge-name').value = data.name;
-    $('knowledge-text').value = data.text || '';
-    $('knowledge-state').textContent = '正在编辑：' + data.name;
-    document.querySelectorAll('.file-item').forEach(item => {
-      item.classList.toggle('active', item.dataset.file === name);
-    });
-  } catch (e) { toast(e.message, 'err'); }
-}
-$('knowledge-save-btn')?.addEventListener('click', async () => {
-  const name = $('knowledge-name').value.trim();
-  if (!name) { toast('先填写文件名，例如 shipping.md', 'err'); return; }
-  try {
-    await apiPost('api/content/knowledge', {name: name, text: $('knowledge-text').value});
-    $('knowledge-state').textContent = '已保存：' + name;
-    toast('知识库已保存并生效');
-    const knowledge = await apiGet('api/content/knowledge');
-    renderKnowledgeFiles(knowledge.files || []);
-  } catch (e) { toast(e.message, 'err'); }
-});
-$('knowledge-template-btn')?.addEventListener('click', async () => {
-  const button = $('knowledge-template-btn');
-  button.disabled = true;
-  $('knowledge-state').textContent = '正在生成商品/售后标准模板…';
-  try {
-    const result = await apiPost('api/content/knowledge/templates', {});
-    const created = result.created || [];
-    const skipped = result.skipped || [];
-    const knowledge = await apiGet('api/content/knowledge');
-    renderKnowledgeFiles(knowledge.files || []);
-    if (created.length) {
-      await openKnowledgeFile(created[0]);
-      $('knowledge-state').textContent = '已生成：' + created.join('、') + '（请按真实商品/政策填写）';
-      toast('已生成商品/售后模板，请替换里面的占位内容');
-    } else {
-      $('knowledge-state').textContent = '模板已存在：' + skipped.join('、') + '，未覆盖原文件';
-      toast('模板文件已存在，未覆盖');
-    }
-  } catch (e) {
-    $('knowledge-state').textContent = '生成失败：' + e.message;
-    toast(e.message, 'err');
-  } finally {
-    button.disabled = false;
-  }
-});
-
-$('persona-save-btn')?.addEventListener('click', async () => {
-  try {
-    await apiPost('api/content/persona', {text: $('persona-text').value});
-    $('persona-state').textContent = '已保存并生效';
-    toast('人设已保存并生效');
-  } catch (e) { toast(e.message, 'err'); }
-});
-function renderKeywords() {
-  const box = $('kw-list');
-  if (!keywordRows.length) {
-    box.innerHTML = '<div class="empty">还没有关键词话术，点下面添加</div>';
-    return;
-  }
-  box.innerHTML = '<table class="kw-table"><thead><tr><th style="width:32%">关键词（用 | 分隔）</th>' +
-    '<th>回复内容</th><th style="width:60px">启用</th><th style="width:52px">操作</th></tr></thead><tbody>' +
-    keywordRows.map((rule, index) => '<tr data-row="' + index + '">' +
-      '<td><input type="text" data-k="keywords" value="' + esc(rule.keywords || '') + '"/></td>' +
-      '<td><textarea rows="2" data-k="reply">' + esc(rule.reply || '') + '</textarea></td>' +
-      '<td><input type="checkbox" data-k="enabled" ' + (rule.enabled !== false ? 'checked' : '') + '/></td>' +
-      '<td><button class="ghost small" data-del="' + index + '">删除</button></td>' +
-      '</tr>').join('') + '</tbody></table>';
-  box.querySelectorAll('button[data-del]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      collectKeywordsFromDom();
-      keywordRows.splice(Number(btn.dataset.del), 1);
-      renderKeywords();
-    });
-  });
-}
-function collectKeywordsFromDom() {
-  const rows = [];
-  document.querySelectorAll('#kw-list tbody tr').forEach(tr => {
-    const keywords = tr.querySelector('[data-k="keywords"]').value.trim();
-    const reply = tr.querySelector('[data-k="reply"]').value.trim();
-    const enabled = tr.querySelector('[data-k="enabled"]').checked;
-    if (!keywords && !reply) return;
-    rows.push({keywords: keywords, reply: reply, enabled: enabled, match: 'fuzzy'});
-  });
-  keywordRows = rows;
-}
-$('kw-add-btn')?.addEventListener('click', () => {
-  collectKeywordsFromDom();
-  keywordRows.push({keywords: '', reply: '', enabled: true, match: 'fuzzy'});
-  renderKeywords();
-});
-$('kw-save-btn')?.addEventListener('click', async () => {
-  collectKeywordsFromDom();
-  try {
-    const result = await apiPost('api/rules/keywords', {rules: keywordRows});
-    $('kw-state').textContent = '已保存 ' + result.count + ' 条话术 ✅';
-    toast('话术已保存并生效');
-    if (result.lint) renderLint(result.lint);
-    load();
-  } catch (e) {
-    $('kw-state').textContent = '保存失败：' + e.message;
-    toast(e.message, 'err');
-  }
-});
-$('lint-btn')?.addEventListener('click', async () => {
-  try {
-    const result = await apiGet('api/service/lint');
-    renderLint(result);
-  } catch (e) { toast(e.message, 'err'); }
-});
-function renderLint(report) {
-  const box = $('lint-state');
-  const summary = report.summary || {};
-  let html = '检查结果：<b>' + (report.ok ? '通过 ✅' : '发现风险 ❌') + '</b><br/>';
-  if (report.issues && report.issues.length) {
-    html += report.issues.slice(0, 8).map(issue =>
-      '· [' + esc(issue.category) + '] ' + esc(issue.matched) + '（' + esc(issue.source) + '）').join('<br/>');
-  } else {
-    html += '未发现平台规则风险。';
-  }
-  box.innerHTML = html;
-}
-
-// 首次打开时更新新手引导按钮文字
-const params = new URLSearchParams(location.search);
-const initialView = params.get('view') || (location.hash || '').replace('#', '');
-if (['overview', 'shops', 'settings', 'content'].includes(initialView)) switchView(initialView);
-
-load();
-setInterval(load, refreshSeconds * 1000);
+{{admin.js}}
+{{rules.js}}
+{{desk.js}}
 </script>
 </body>
 </html>

@@ -15,7 +15,6 @@ from typing import Callable
 
 from mock.pdd_mock import MockPDDServer, make_push
 from pdd_cs.engine.service import PDDAutoReplyService
-from pdd_cs.utils import now_beijing
 
 
 def _wait_until(predicate: Callable[[], bool], timeout: float = 12.0, interval: float = 0.1) -> bool:

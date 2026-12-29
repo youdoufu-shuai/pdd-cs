@@ -123,7 +123,7 @@ compliance:
     no_reason_remark: 智能客服转人工
     assign_cs_name: ""            # 指定人工客服名称；留空自动选第一个可分配客服
     fallback_to_manual: true      # 转接失败时暂停自动回复，等人工处理
-    notify_message: 已为您转接人工客服，请稍等片刻～
+    notify_message: 正在为您转接人工客服，请稍等片刻～
 
   # 命中即转人工（在关键词回复之前判断）
   transfer_keywords:

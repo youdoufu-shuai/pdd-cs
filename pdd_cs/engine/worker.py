@@ -13,8 +13,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 
 from ..alerts import (
     EVENT_CONNECTION_ERROR,
@@ -28,17 +29,18 @@ from ..alerts import (
 )
 from ..config import Config, ShopProfile
 from ..constants import (
+    ACTION_BLACKLISTED,
+    ACTION_FILTERED,
     ACTION_NO_MATCH,
     ACTION_OFF_HOURS,
     ACTION_RISK_BLOCKED,
     ACTION_TRANSFER,
     REPLY_TRANSFER,
-    RESULT_FAILED,
     RESULT_HUMAN_TAKEOVER,
     RESULT_RISK_PAUSED,
     RESULT_TRANSFER,
 )
-from ..pdd.api import PDDClient, PDDError, PDDSendRejected, PDDSessionExpired
+from ..pdd.api import PDDClient, PDDError, PDDSendRejected, PDDSessionExpired, PDDUnknownResponse
 from ..pdd.auth import CookieError, CookieStore, cookie_age_hours
 from ..pdd.channel import ConnState, PDDChannel
 from ..pdd.message import (
@@ -60,6 +62,15 @@ from .rules import RuleSet
 from .sla import SLATracker
 
 logger = logging.getLogger("pdd_cs.worker")
+
+
+def _delivery_unknown(exc: Exception) -> bool:
+    """写请求可能已由对端执行。丢失回执时交给人工核实。"""
+    if isinstance(exc, (PDDSessionExpired, PDDSendRejected)):
+        return False
+    return isinstance(exc, (PDDUnknownResponse, TimeoutError, ConnectionError)) or (
+        isinstance(exc, PDDError) and (exc.retryable or exc.code in (408, 500, 502, 503, 504))
+    )
 
 
 class ShopStartError(RuntimeError):
@@ -97,6 +108,8 @@ class ShopWorker:
             first_response_seconds=self.config.compliance.sla.first_response_seconds,
             warn_seconds=self.config.compliance.sla.warn_seconds,
         )
+        for uid, until in store.active_takeovers(self.shop_id).items():
+            self.sla.get(uid).human_takeover_until = until
         self.guard = ComplianceGuard.from_file(self.config.compliance, self.config.rules.compliance_file)
         self.ai = AIReplyGenerator(self.config, knowledge)
         self.transcriber = VoiceTranscriber(self.config.speech)
@@ -112,8 +125,13 @@ class ShopWorker:
         self.cookie_summary = ""
         self.shop_display_name = profile.display_name
 
-        self._locks: dict[str, asyncio.Lock] = {}
-        self._sequence: dict[str, int] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._capacity = asyncio.Semaphore(64)
+        self._decisions = asyncio.Semaphore(4)
+        self._delivery = asyncio.Lock()
+        self._stopping = False
+        self._sending_uid: Optional[str] = None
+        self._in_progress: dict[str, asyncio.Event] = {}
         self._off_hours_notified: set[str] = set()
         self._assign_cs_cache: list[dict[str, str]] = []
         self._background: set[asyncio.Task] = set()
@@ -124,6 +142,7 @@ class ShopWorker:
     # 启动 / 停止
     # ------------------------------------------------------------------
     async def start(self) -> None:
+        self._stopping = False
         try:
             bundle = self.cookie_store.load()
         except CookieError as exc:
@@ -168,7 +187,7 @@ class ShopWorker:
         self.channel = PDDChannel(
             self.api,
             self.config.pdd,
-            on_events=self.handle_events,
+            on_events=self._accept_events,
             on_state=self._on_channel_state,
         )
         await self.channel.start()
@@ -178,10 +197,17 @@ class ShopWorker:
         logger.info("[%s] 店铺工作单元已启动：%s", self.shop_id, self.shop_display_name)
 
     async def stop(self) -> None:
-        for task in list(self._background):
-            task.cancel()
+        self._stopping = True
         if self.channel:
             await self.channel.stop()
+        # 已发起的 HTTP 写入在线程中执行，直接取消协程会丢失回执。
+        # 先让本次写入落库，其余未发送的任务停留在待处理队列。
+        async with self._delivery:
+            tasks = list(self._background)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self.state = "stopped"
         logger.info("[%s] 店铺工作单元已停止", self.shop_id)
 
@@ -280,6 +306,27 @@ class ShopWorker:
     # ------------------------------------------------------------------
     # 消息入口
     # ------------------------------------------------------------------
+    async def _accept_events(self, events: list[ChatEvent]) -> None:
+        """有界接收，避免一个买家的 AI 响应阻塞 WebSocket 读取和其他会话。"""
+        for event in events:
+            await self._capacity.acquire()
+            self._spawn(self._process_queued(event))
+
+    async def _process_queued(self, event: ChatEvent) -> None:
+        try:
+            await self.handle_events([event])
+        finally:
+            self._capacity.release()
+
+    def cancel_pending_reply(self, uid: str) -> None:
+        # 已在平台提交的请求不可撤回，仅取消还没发出的后续动作。
+        if token := self._in_progress.get(uid):
+            token.set()
+
+    def _cancelled(self, uid: str) -> bool:
+        token = self._in_progress.get(uid)
+        return self._stopping or bool(token and token.is_set()) or self.sla.is_human_active(uid)
+
     async def handle_events(self, events: list[ChatEvent]) -> None:
         for event in events:
             try:
@@ -291,18 +338,29 @@ class ShopWorker:
     async def _handle_event(self, event: ChatEvent) -> None:
         if event.context_type in {CTX_SYSTEM, CTX_WITHDRAW} or not event.uid:
             return
-        if event.msg_id and self.store.is_duplicate_message(
-            event.uid, event.msg_id, shop_id=self.shop_id
-        ):
-            logger.info("[%s] 忽略重复消息 msg_id=%s", self.shop_id, event.msg_id)
-            return
-
         if event.role == "SELF":
-            await self._handle_self_message(event)
+            if self._sending_uid == event.uid:
+                # 自己发出的消息可能先于 HTTP 成功回执回显。
+                async with self._delivery:
+                    await self._handle_self_message(event)
+            else:
+                await self._handle_self_message(event)
             return
         if event.role != "OTHER":
             return
+        lock = self._locks.setdefault(event.uid, asyncio.Lock())
+        async with lock, self._decisions:
+            if event.msg_id and self.store.is_duplicate_message(
+                event.uid, event.msg_id, shop_id=self.shop_id
+            ):
+                return
+            self._in_progress[event.uid] = asyncio.Event()
+            try:
+                await self._process_buyer(event)
+            finally:
+                self._in_progress.pop(event.uid, None)
 
+    async def _process_buyer(self, event: ChatEvent) -> None:
         if event.context_type == CTX_VOICE:
             await self._handle_voice(event)
             return
@@ -310,7 +368,7 @@ class ShopWorker:
         # 客户改发文字/正常消息后，清零语音追问计数
         self._clarify_counts.pop(event.uid, None)
 
-        self.store.record_inbound(
+        accepted = self.store.record_inbound(
             uid=event.uid,
             nickname=event.nickname,
             role=event.role,
@@ -320,33 +378,60 @@ class ShopWorker:
             platform_time=event.timestamp,
             shop_id=self.shop_id,
         )
+        if not accepted:
+            return
         if event.context_type == CTX_ORDER_INFO and event.order_info:
             self.store.set_last_order(event.uid, event.order_info, shop_id=self.shop_id)
         self.sla.on_inbound(event.uid, event.nickname)
         # 客户新消息开始新等待周期，允许下一轮超时提醒，但不会每 2 分钟重复
         self._sla_alerted.pop(event.uid, None)
 
+        if self._needs_review(event.uid):
+            return
         if self.sla.is_human_active(event.uid):
             self.store.mark_result(event.uid, RESULT_HUMAN_TAKEOVER, shop_id=self.shop_id)
             logger.info("[%s] 人工接管中，跳过自动回复: uid=%s", self.shop_id, event.uid)
             return
 
-        lock = self._locks.setdefault(event.uid, asyncio.Lock())
-        async with lock:
-            self._sequence[event.uid] = self._sequence.get(event.uid, 0) + 1
-            my_seq = self._sequence[event.uid]
-            await asyncio.sleep(0.6)
-            if self._sequence.get(event.uid, 0) != my_seq:
-                logger.info("[%s] 会话有新消息，合并处理: uid=%s", self.shop_id, event.uid)
+        if self._cancelled(event.uid):
+            return
+        ctx = self._build_context(event, recorded=True)
+        decision = await asyncio.to_thread(self.decision.decide, event, ctx)
+        await self._deliver(event, decision)
+
+    async def _deliver(self, event: ChatEvent, decision: Decision) -> None:
+        uid = event.uid
+        if decision.should_reply and decision.action != ACTION_OFF_HOURS:
+            delay = jitter(self.config.behavior.reply_delay_seconds, self.config.behavior.reply_delay_jitter)
+            if delay > 0:
+                await asyncio.sleep(delay)
+        async with self._delivery:
+            if self._cancelled(uid):
                 return
-            ctx = self._build_context(event)
-            decision = self.decision.decide(event, ctx)
-            await self._execute(event, decision)
+            # 决策可以并行，但店铺发送串行。在此复核并行决策期间已经用掉的额度。
+            if decision.should_reply or decision.action == ACTION_TRANSFER:
+                since = now_beijing() - timedelta(seconds=max(1, self.config.compliance.risk.window_seconds))
+                risk = self.decision.check_frequency(
+                    session_times=self.store.reply_times(uid=uid, since=since, shop_id=self.shop_id),
+                    shop_times=self.store.reply_times(since=since, shop_id=self.shop_id),
+                )
+                if risk:
+                    decision = Decision(action=ACTION_RISK_BLOCKED, log_result=RESULT_RISK_PAUSED,
+                                        reason=risk["detail"], risk=risk)
+            self._sending_uid = uid
+            try:
+                await self._execute(event, decision)
+            finally:
+                self._sending_uid = None
+
+    def _needs_review(self, uid: str) -> bool:
+        conv = self.store.get_conversation(uid, shop_id=self.shop_id)
+        return bool(conv and conv.get("last_result") == "unconfirmed")
 
     async def _handle_voice(self, event: ChatEvent) -> None:
         """语音先转文字；转写失败明确请客户打字，不能沉默。"""
         transcript = ""
-        if event.audio_url and self.transcriber.available:
+        if event.audio_url and self.transcriber.available and not self._cancelled(event.uid) and not self._needs_review(event.uid):
             try:
                 transcript = await asyncio.to_thread(
                     self.transcriber.transcribe,
@@ -363,15 +448,12 @@ class ShopWorker:
             self._clarify_counts.pop(event.uid, None)
             event.context_type = CTX_TEXT
             event.content = transcript
-            logger.info("[%s] 语音转写成功 uid=%s: %s", self.shop_id, event.uid, transcript[:80])
-            await self._handle_event(event)
+            logger.info("[%s] 语音转写成功 uid=%s", self.shop_id, event.uid)
+            await self._process_buyer(event)
             return
 
-        # 没有音频地址/模型未就绪/口音太重导致空结果：给出明确说明
-        if self.sla.is_human_active(event.uid):
-            self.store.mark_result(event.uid, RESULT_HUMAN_TAKEOVER, shop_id=self.shop_id)
-            return
-        self.store.record_inbound(
+        # 接管中的语音也留在会话里，便于交接。
+        accepted = self.store.record_inbound(
             uid=event.uid,
             nickname=event.nickname,
             role="OTHER",
@@ -381,6 +463,12 @@ class ShopWorker:
             platform_time=event.timestamp,
             shop_id=self.shop_id,
         )
+        if not accepted:
+            return
+        self.sla.on_inbound(event.uid, event.nickname)
+        self._sla_alerted.pop(event.uid, None)
+        if self._cancelled(event.uid) or self._needs_review(event.uid):
+            return
         attempts = self._clarify_counts.get(event.uid, 0) + 1
         if attempts > 2:
             self._clarify_counts.pop(event.uid, None)
@@ -392,7 +480,7 @@ class ShopWorker:
                 handoff=HandoffSignal("语音连续两次无法识别", "voice_unclear", 3),
             )
             logger.info("[%s] 语音连续两次无法识别，自动转人工 uid=%s", self.shop_id, event.uid)
-            await self._do_transfer(event.uid, decision, question="[语音]")
+            await self._deliver(event, decision)
             return
         self._clarify_counts[event.uid] = attempts
         fallback = self.config.speech.fallback_reply or (
@@ -405,20 +493,13 @@ class ShopWorker:
             )
         if self.config.human_hours.enabled and not self._human_hours_active():
             fallback = f"{fallback}\n{self.config.human_hours.notice}"
-        try:
-            await asyncio.to_thread(self.api.send_text, event.uid, fallback)
-            self.store.record_outbound(
-                uid=event.uid,
-                content=fallback,
-                action="fallback",
-                result="voice_fallback",
-                status="sent",
-                shop_id=self.shop_id,
-            )
-            logger.info("[%s] 语音无法转写，已提示打字 uid=%s", self.shop_id, event.uid)
-        except Exception as exc:  # noqa: BLE001
-            self.store.mark_result(event.uid, RESULT_FAILED, shop_id=self.shop_id)
-            logger.error("[%s] 语音兜底提示发送失败: %s", self.shop_id, exc)
+        checked = self.guard.enforce(fallback, max_chars=self.config.behavior.max_reply_chars)
+        if checked.blocked or not checked.text:
+            self.store.log_risk(event.uid, "content_blocked", "语音提示被拦截", shop_id=self.shop_id)
+            self.store.mark_result(event.uid, RESULT_RISK_PAUSED, shop_id=self.shop_id)
+            return
+        await self._deliver(event, Decision(action="fallback", log_result="voice_fallback",
+                                            content=checked.text, should_reply=True))
 
     async def _handle_self_message(self, event: ChatEvent) -> None:
         if self._is_own_echo(event.uid, event.content):
@@ -430,45 +511,41 @@ class ShopWorker:
             result="human",
             shop_id=self.shop_id,
         )
+        self.sla.on_outbound(event.uid, auto=False, last_result="human")
         await self._activate_human_takeover(event.uid, reason="检测到人工客服回复")
 
     def _is_own_echo(self, uid: str, content: str) -> bool:
-        if not content:
+        """识别平台分条返回的图片/卡片和配文，避免误触发人工接管。"""
+        text = (content or "").strip()
+        if not text:
             return True
-        recent = self.store.get_messages(uid, limit=8, shop_id=self.shop_id)
-        # 图片/商品卡片发出的 URL 可能被回显；最近刚发过同一 URL 不算人工回复
-        link_text = (content or "").strip()
-        if link_text.startswith(("http://", "https://")):
-            for msg in recent:
-                if msg.get("direction") != "out":
-                    continue
-                if link_text in str(msg.get("content") or ""):
-                    return True
-        # 商品卡片的回显可能是一条商品链接，而不是文本本身；
-        # 如果它对应最近刚发出的商品卡片，不能误判为“人工客服回复”。
-        goods_id = self._extract_goods_id(content)
-        if goods_id:
-            for msg in recent:
-                if msg.get("direction") != "out":
-                    continue
-                stored = str(msg.get("content") or "")
-                if "商品卡片" in stored and goods_id in stored:
-                    return True
         now = now_beijing()
+        recent = self.store.get_messages(uid, limit=16, shop_id=self.shop_id)
         for msg in reversed(recent):
             if msg.get("direction") != "out":
                 continue
-            if str(msg.get("content") or "").strip() != content.strip():
-                continue
             try:
-                from datetime import datetime
-
-                when = datetime.strptime(
-                    msg.get("created_at") or "", "%Y-%m-%d %H:%M:%S"
-                ).replace(tzinfo=now.tzinfo)
+                when = datetime.strptime(msg.get("created_at") or "", "%Y-%m-%d %H:%M:%S")
+                when = when.replace(tzinfo=now.tzinfo)
             except (ValueError, TypeError):
+                continue
+            if not 0 <= (now - when).total_seconds() <= 180:
+                continue
+            stored = str(msg.get("content") or "").strip()
+            if stored == text:
                 return True
-            if (now - when).total_seconds() <= 180:
+            first, _, caption = stored.partition("\n")
+            card = re.fullmatch(r"【商品卡片 goods_id=(\d+)】", first)
+            if card:
+                link = self._GOODS_LINK_RE.fullmatch(text)
+                if link and link.group(1) == card.group(1):
+                    return True
+            elif first.startswith(("https://", "http://")):
+                if first == text:
+                    return True
+            else:
+                continue
+            if caption.strip() == text:
                 return True
         return False
 
@@ -481,7 +558,7 @@ class ShopWorker:
     # ------------------------------------------------------------------
     # 决策上下文
     # ------------------------------------------------------------------
-    def _build_context(self, event: ChatEvent) -> RuntimeContext:
+    def _build_context(self, event: ChatEvent, *, recorded: bool = False) -> RuntimeContext:
         uid = event.uid
         order_amount = 0.0
         if event.context_type == CTX_ORDER_INFO:
@@ -503,7 +580,8 @@ class ShopWorker:
                 uid, limit=self.config.compliance.anti_duplicate.history_size, shop_id=self.shop_id
             ),
             history=self.store.history_for_ai(
-                uid, limit=self.config.llm.max_history_messages, shop_id=self.shop_id
+                uid, limit=self.config.llm.max_history_messages, shop_id=self.shop_id,
+                skip_current=recorded,
             ),
             session_reply_times=self.store.reply_times(uid=uid, since=since, shop_id=self.shop_id),
             shop_reply_times=self.store.reply_times(since=since, shop_id=self.shop_id),
@@ -531,7 +609,8 @@ class ShopWorker:
                     f"店铺：{self.shop_display_name}\n客户：{event.nickname or uid}\n"
                     f"原因：{'；'.join(decision.violations)[:200]}",
                 )
-            await self._do_transfer(uid, decision, question=event.content or "")
+            if not self._cancelled(uid):
+                await self._do_transfer(uid, decision, question=event.content or "")
             return
         if decision.action == ACTION_RISK_BLOCKED:
             self.store.log_risk(uid, "frequency_limit", decision.reason, shop_id=self.shop_id)
@@ -539,11 +618,11 @@ class ShopWorker:
             logger.warning("[%s] 风控暂停自动回复 uid=%s: %s", self.shop_id, uid, decision.reason)
             return
         if decision.action == ACTION_NO_MATCH:
-            self.store.mark_result(uid, decision.log_result, shop_id=self.shop_id)
+            self._record_reply(uid, "", decision, status="skipped", question=event.content or "")
             return
-        if decision.action == "blacklisted":
-            self.store.mark_result(uid, "blacklisted", shop_id=self.shop_id)
-            logger.info("[%s] 客户命中黑名单，不自动回复: uid=%s", self.shop_id, uid)
+        if decision.action in (ACTION_BLACKLISTED, ACTION_FILTERED):
+            self.sla.get(uid).pending_since = None
+            self.store.mark_result(uid, decision.log_result, shop_id=self.shop_id)
             return
         if decision.should_reply and decision.content:
             if decision.action == ACTION_OFF_HOURS:
@@ -582,20 +661,14 @@ class ShopWorker:
             if goods_id:
                 text_content = self._strip_goods_link(content) or "给您找到这款商品，您看下是不是需要的～"
 
-        if decision.action != ACTION_OFF_HOURS:
-            delay = jitter(
-                self.config.behavior.reply_delay_seconds,
-                self.config.behavior.reply_delay_jitter,
-            )
-            if delay > 0:
-                await asyncio.sleep(delay)
-
         started = now_beijing()
         card_sent = False
+        delivered_part = ""
         try:
             if decision.reply_type == "IMAGE":
                 await asyncio.to_thread(self.api.send_image, uid, decision.content)
-                if decision.followup:
+                delivered_part = decision.content
+                if decision.followup and not self._cancelled(uid):
                     followup = self.guard.enforce(
                         decision.followup, max_chars=self.config.behavior.max_reply_chars
                     )
@@ -605,71 +678,42 @@ class ShopWorker:
                         content = f"{decision.content}\n{followup_text}"
             else:
                 if goods_id:
-                    try:
-                        await asyncio.to_thread(self.api.send_goods_card, uid, goods_id)
-                        card_sent = True
-                        logger.info(
-                            "[%s] 已发送商品卡片 uid=%s goods_id=%s",
-                            self.shop_id, uid, goods_id,
-                        )
-                    except PDDSendRejected as exc:
-                        # 没有 anti_content 或平台拒绝时，降级为原来的文字链接
-                        logger.warning(
-                            "[%s] 商品卡片发送失败，降级为文字链接 uid=%s: %s",
-                            self.shop_id, uid, exc,
-                        )
-                        text_content = content
-                    except PDDSessionExpired:
-                        raise
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning(
-                            "[%s] 商品卡片异常，降级为文字链接 uid=%s: %s",
-                            self.shop_id, uid, exc,
-                        )
-                        text_content = content
-                if text_content.strip():
+                    await asyncio.to_thread(self.api.send_goods_card, uid, goods_id)
+                    card_sent = True
+                    delivered_part = f"【商品卡片 goods_id={goods_id}】"
+                if text_content.strip() and not self._cancelled(uid):
                     await asyncio.to_thread(self.api.send_text, uid, text_content)
+                elif card_sent:
+                    text_content = ""
                 if card_sent:
-                    content = f"【商品卡片 goods_id={goods_id}】\n{text_content}"
+                    content = (delivered_part + "\n" + text_content).strip()
                 else:
                     content = text_content
-        except PDDSendRejected as exc:
+        except Exception as exc:  # noqa: BLE001
             elapsed = int((now_beijing() - started).total_seconds() * 1000)
-            self._record_reply(
-                uid, content, decision, status="rejected", error=str(exc),
-                latency_ms=elapsed, question=question,
-            )
-            self.store.log_risk(uid, "send_rejected", str(exc), shop_id=self.shop_id)
+            if delivered_part:
+                self._record_reply(uid, delivered_part, decision, status="sent", latency_ms=elapsed,
+                                   question=question)
+                self.sla.on_outbound(uid, auto=True, last_result=decision.log_result)
+                content = decision.followup if decision.reply_type == "IMAGE" else text_content
+            if isinstance(exc, PDDSendRejected):
+                status, reason = "rejected", "send_rejected"
+            elif isinstance(exc, PDDSessionExpired):
+                status, reason = "failed", "session_expired"
+                self.last_error = str(exc)
+            elif _delivery_unknown(exc):
+                status, reason = "unconfirmed", "delivery_unknown"
+            else:
+                status, reason = "failed", "send_failed"
+            self._record_reply(uid, content, decision, status=status, error=str(exc),
+                               latency_ms=elapsed, question=question)
+            self.store.log_risk(uid, reason, str(exc), shop_id=self.shop_id)
             await self._notify(
-                EVENT_SEND_FAILED,
-                "消息发送被平台拒绝",
+                EVENT_SESSION_EXPIRED if reason == "session_expired" else EVENT_SEND_FAILED,
+                "回复结果待核实" if status == "unconfirmed" else "消息未能发送",
                 f"店铺：{self.shop_display_name}\n客户：{uid}\n原因：{exc}",
             )
-            logger.warning("[%s] 消息被平台拒绝 uid=%s: %s", self.shop_id, uid, exc)
-            await self._send_fallback(uid, decision, question=question)
-            return
-        except PDDSessionExpired as exc:
-            self.last_error = str(exc)
-            self.store.log_risk(uid, "session_expired", str(exc), shop_id=self.shop_id)
-            await self._notify(
-                EVENT_SESSION_EXPIRED,
-                "登录态已失效",
-                f"店铺：{self.shop_display_name}\n请重新运行：python -m pdd_cs login --shop {self.shop_id}",
-            )
-            logger.error("[%s] 登录态失效，需要重新登录: %s", self.shop_id, exc)
-            return
-        except (PDDError, Exception) as exc:  # noqa: BLE001
-            elapsed = int((now_beijing() - started).total_seconds() * 1000)
-            self._record_reply(
-                uid, content, decision, status="failed", error=str(exc),
-                latency_ms=elapsed, question=question,
-            )
-            await self._notify(
-                EVENT_SEND_FAILED,
-                "消息发送失败",
-                f"店铺：{self.shop_display_name}\n客户：{uid}\n原因：{exc}",
-            )
-            logger.error("[%s] 发送失败 uid=%s: %s", self.shop_id, uid, exc)
+            logger.warning("[%s] 消息未确认成功，未自动重发 uid=%s: %s", self.shop_id, uid, exc)
             return
 
         elapsed = int((now_beijing() - started).total_seconds() * 1000)
@@ -683,7 +727,7 @@ class ShopWorker:
         self.sla.on_outbound(uid, auto=True, last_result=decision.log_result)
         if self.channel:
             self.channel.stats.sent_replies += 1
-        logger.info("[%s] 已回复 uid=%s [%s] %s", self.shop_id, uid, decision.action, content[:80])
+        logger.info("[%s] 已回复 uid=%s [%s]", self.shop_id, uid, decision.action)
 
     def _record_reply(
         self,
@@ -710,30 +754,6 @@ class ShopWorker:
             question=question,
         )
 
-    async def _send_fallback(self, uid: str, decision: Decision, *, question: str = "") -> None:
-        if not self.api:
-            return
-        fallback = self.guard.fallbacks.get(
-            "send_rejected", "您好，您的问题已收到，我帮您转人工客服跟进，请稍等～"
-        )
-        try:
-            await asyncio.to_thread(self.api.send_text, uid, fallback)
-            self.store.record_outbound(
-                uid=uid,
-                content=fallback,
-                action=decision.action,
-                result=decision.log_result,
-                status="sent",
-                shop_id=self.shop_id,
-                rule_id=decision.rule_id,
-                reason=decision.reason,
-                question=question,
-            )
-            self.sla.on_outbound(uid, auto=True, last_result=decision.log_result)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("[%s] 兜底回复也失败 uid=%s: %s", self.shop_id, uid, exc)
-            self.store.mark_result(uid, RESULT_FAILED, shop_id=self.shop_id)
-
     # ------------------------------------------------------------------
     # 转人工
     # ------------------------------------------------------------------
@@ -757,7 +777,7 @@ class ShopWorker:
         )
         if notify:
             checked = self.guard.enforce(notify, max_chars=self.config.behavior.max_reply_chars)
-            notify = checked.text if not checked.blocked else "已为您转接人工客服，请稍等片刻～"
+            notify = checked.text if not checked.blocked else "正在为您转接人工客服，请稍等片刻～"
 
         if notify and self.api:
             try:
@@ -772,13 +792,14 @@ class ShopWorker:
                     reason=reason,
                     question=question,
                 )
+                self.sla.on_outbound(uid, auto=True, last_result="transfer_notice")
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[%s] 转人工提示发送失败: %s", self.shop_id, exc)
 
         if not human_available and self.config.human_hours.enabled:
             # 非人工在线时段：不把会话移动到无人值守的人工账号，
             # 但保留转人工事件告警，人工上线后可优先跟进。
-            self.store.mark_result(uid, RESULT_TRANSFER, shop_id=self.shop_id)
+            self.store.mark_result(uid, "transfer_waiting", shop_id=self.shop_id)
             await self._notify(
                 EVENT_TRANSFER,
                 "非人工时段需要人工",
@@ -789,11 +810,14 @@ class ShopWorker:
             return
 
         moved = False
+        uncertain = False
         error = ""
         if self.api:
             try:
                 cs_list = await self._get_assign_cs()
                 target = self._pick_cs(cs_list)
+                if self._cancelled(uid):
+                    return
                 if target:
                     await asyncio.to_thread(
                         self.api.move_conversation,
@@ -818,6 +842,7 @@ class ShopWorker:
                 )
             except Exception as exc:  # noqa: BLE001
                 error = str(exc)
+                uncertain = _delivery_unknown(exc)
 
         if moved:
             self.store.record_outbound(
@@ -843,23 +868,24 @@ class ShopWorker:
                 dedupe_key=f"transfer:{self.shop_id}:{uid}",
             )
         else:
+            label = "转人工待核实" if uncertain else "转人工失败"
             self.store.record_outbound(
                 uid=uid,
-                content=f"[转人工失败] {reason}",
+                content=f"[{label}] {reason}",
                 action="transfer",
                 result=RESULT_TRANSFER,
-                status="failed",
+                status="unconfirmed" if uncertain else "failed",
                 error=error,
                 shop_id=self.shop_id,
                 reason=reason,
                 question=question,
             )
             self.store.log_risk(
-                uid, "transfer_failed", f"{reason}；{error}", shop_id=self.shop_id
+                uid, "delivery_unknown" if uncertain else "transfer_failed", f"{reason}；{error}", shop_id=self.shop_id
             )
             await self._notify(
                 EVENT_TRANSFER_FAILED,
-                "转人工失败",
+                label,
                 f"店铺：{self.shop_display_name}\n客户：{uid}\n原因：{reason}\n错误：{error}",
                 dedupe_key=f"transfer_failed:{self.shop_id}:{uid}",
             )
@@ -871,10 +897,9 @@ class ShopWorker:
                     shop_id=self.shop_id,
                 )
                 logger.warning(
-                    "[%s] 转人工失败，已暂停该会话自动回复 %s 分钟: %s",
-                    self.shop_id, self.config.behavior.human_takeover_minutes, error,
+                    "[%s] %s，已暂停该会话自动回复 %s 分钟: %s",
+                    self.shop_id, label, self.config.behavior.human_takeover_minutes, error,
                 )
-        self.store.mark_result(uid, RESULT_TRANSFER, shop_id=self.shop_id)
 
     async def _get_assign_cs(self) -> list[dict[str, str]]:
         if self._assign_cs_cache:
@@ -899,6 +924,7 @@ class ShopWorker:
         return cs_list[0]
 
     async def _activate_human_takeover(self, uid: str, *, reason: str) -> None:
+        self.cancel_pending_reply(uid)
         minutes = self.config.behavior.human_takeover_minutes
         if minutes <= 0:
             return
@@ -912,7 +938,7 @@ class ShopWorker:
     # ------------------------------------------------------------------
     # 状态 / 测试台
     # ------------------------------------------------------------------
-    def status(self) -> dict[str, Any]:
+    def status(self, *, today: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         channel_status = self.channel.status_dict() if self.channel else {"state": self.state}
         snapshot = self.sla.snapshot()
         overdue = [
@@ -934,7 +960,7 @@ class ShopWorker:
             "cookie": self.cookie_summary,
             "last_error": self.last_error,
             "sla": snapshot,
-            "today": self.store.today_stats(shop_id=self.shop_id),
+            "today": today if today is not None else self.store.today_stats(shop_id=self.shop_id),
             "overdue": overdue,
             "llm": {
                 "enabled": bool(self.ai and self.ai.ready),
@@ -963,14 +989,16 @@ class ShopWorker:
         event = ChatEvent(
             uid=uid, nickname="测试客户", role="OTHER", content=text, context_type="text"
         )
-        ctx = self._build_context(event)
+        # 预览使用虚构的首轮咨询，不能把同名买家的历史或订单串入测试。
+        ctx = RuntimeContext(first_reply=True, blacklisted=bool(self.rules.is_blacklisted(uid, text)))
         decision = self.decision.decide(event, ctx)
         result = decision.to_dict()
-        result["compliance"] = (
-            self.guard.check_outbound(decision.content or "").summary()
-            if decision.content
-            else "无内容"
-        )
+        # 保留 content 供旧调用者查看原话术，预览补上真实首轮文字的身份说明。
+        preview = decision.content
+        if decision.should_reply and not decision.is_transfer and decision.reply_type != "IMAGE":
+            preview = self.guard.apply_disclosure(preview, first_reply=True)
+        result["preview"] = preview
+        result["compliance"] = self.guard.check_outbound(preview).summary() if preview else "无内容"
         result["shop_id"] = self.shop_id
         result["shop_name"] = self.shop_display_name
         return result

@@ -2,11 +2,15 @@
 """打包与安装模式测试（pip install . 之后也能直接 init 使用）。"""
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
+
+try:
+    import tomllib
+except ImportError:  # Python 3.10
+    import tomli as tomllib
 
 from pdd_cs import config as config_module
 from pdd_cs import __main__ as cli

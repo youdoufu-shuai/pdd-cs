@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import logging
+import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -24,6 +27,7 @@ import yaml
 from .alerts import EVENT_STARTUP, AlertNotifier
 from .config import Config, PROJECT_ROOT
 from .engine.ai import LLMClient, LLMError
+from .engine.rules import RuleSet, parse_keyword_rules
 from .pdd.api import PDDClient, PDDSessionExpired
 from .pdd.auth import (
     CookieBundle,
@@ -159,16 +163,38 @@ def read_config_raw(config: Config) -> dict:
     return copy.deepcopy(config.data)
 
 
+class KeywordConflict(SettingsError):
+    """其他编辑者已在当前页面加载后修改了话术。"""
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """同目录写完再替换，写入异常时保留旧文件。"""
+    path = path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+                                     prefix=".pdd-cs-", delete=False) as tmp:
+        pending = Path(tmp.name)
+        try:
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        except BaseException:
+            tmp.close()
+            pending.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def write_config_raw(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     header = (
         "# 由网页设置保存（pdd-cs）。完整注释说明见同目录 config.example.yaml\n"
         "# 也可以继续手工编辑本文件\n"
     )
-    path.write_text(
-        header + yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
-    )
+    _write_text_atomic(path, header + yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
 
 
 def _secret_hint(value: str) -> str:
@@ -1161,7 +1187,7 @@ def read_persona(config: Config) -> str:
 
 def write_persona(config: Config, text: str) -> None:
     config.persona_file.parent.mkdir(parents=True, exist_ok=True)
-    config.persona_file.write_text(text, encoding="utf-8")
+    _write_text_atomic(config.persona_file, text)
 
 
 def style_options_snapshot(config: Config) -> dict[str, Any]:
@@ -1282,56 +1308,100 @@ def write_knowledge(config: Config, name: str, text: str) -> None:
     if len(text) > 200_000:
         raise SettingsError("知识库单文件过大（最多 20 万字）")
     config.knowledge.dir.mkdir(parents=True, exist_ok=True)
-    (config.knowledge.dir / name).write_text(text, encoding="utf-8")
+    _write_text_atomic(config.knowledge.dir / name, text)
+
+
+_keyword_lock = threading.RLock()
+
+
+def keyword_snapshot(config: Config) -> dict[str, Any]:
+    """从同一份文件内容计算修订标识并解析规则，避免先读内容后读版本。"""
+    path = config.rules.keyword_file
+    with _keyword_lock:
+        try:
+            raw = path.read_bytes() if path.exists() else b""
+            loaded = yaml.safe_load(raw)
+        except (OSError, yaml.YAMLError, UnicodeError) as exc:
+            raise SettingsError(f"读取关键词话术失败：{exc}") from exc
+    if loaded is None:
+        loaded = []
+    if not isinstance(loaded, list) or any(not isinstance(item, dict) for item in loaded):
+        raise SettingsError("关键词文件格式异常，请先核对 YAML，避免覆盖原文件")
+    return {"rules": loaded, "revision": hashlib.sha256(raw).hexdigest()}
 
 
 def load_keywords(config: Config) -> list[dict[str, Any]]:
-    path = config.rules.keyword_file
-    if not path.exists():
-        return []
-    try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or []
-    except (OSError, yaml.YAMLError) as exc:
-        raise SettingsError(f"读取关键词话术失败：{exc}") from exc
-    return [item for item in loaded if isinstance(item, dict)] if isinstance(loaded, list) else []
+    return keyword_snapshot(config)["rules"]
 
 
-def save_keywords(config: Config, rules: list[dict[str, Any]]) -> int:
+def _prepare_keywords(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not isinstance(rules, list):
         raise SettingsError("话术格式不对")
     cleaned: list[dict[str, Any]] = []
     for index, rule in enumerate(rules, start=1):
         if not isinstance(rule, dict):
-            continue
-        keywords = str(rule.get("keywords") or "").strip()
+            raise SettingsError(f"第 {index} 条话术格式不对")
+        value = rule.get("keywords", rule.get("keyword", ""))
+        if isinstance(value, list):
+            if any(not isinstance(term, str) for term in value):
+                raise SettingsError(f"第 {index} 条关键词列表需使用文本")
+            keywords = [term.strip() for term in value if term.strip()]
+        elif isinstance(value, str):
+            keywords = value.strip()
+        else:
+            raise SettingsError(f"第 {index} 条关键词需使用文本或列表")
         reply = str(rule.get("reply") or "").strip()
         if not keywords and not reply:
             continue
-        if not keywords or not reply:
-            raise SettingsError(f"第 {index} 条话术：关键词和回复都要填")
-        item: dict[str, Any] = {
-            "keywords": keywords,
-            "reply": reply,
-            "match": str(rule.get("match") or "fuzzy").strip() or "fuzzy",
-        }
-        rule_id = str(rule.get("id") or "").strip()
-        if rule_id:
-            item["id"] = rule_id
+        terms = keywords if isinstance(keywords, list) else [keywords]
+        patterns = [part.strip() for term in terms for part in term.split("|") if part.strip()]
+        if not patterns or not reply:
+            raise SettingsError(f"第 {index} 条话术的关键词和回复都要填")
+        mode = str(rule.get("match") or "fuzzy").strip().lower()
+        if mode not in ("fuzzy", "exact", "regex"):
+            raise SettingsError(f"第 {index} 条话术的匹配方式无效")
+        if mode == "regex":
+            try:
+                for pattern in patterns:
+                    for part in pattern.split("[and]"):
+                        re.compile(part)
+            except re.error as exc:
+                raise SettingsError(f"第 {index} 条话术的正则表达式无效（{exc}）") from exc
         try:
-            priority = int(rule.get("priority") or 100)
-        except (TypeError, ValueError):
-            priority = 100
-        item["priority"] = priority
-        item["enabled"] = bool(rule.get("enabled", True))
+            priority = int(str(rule.get("priority", 100)).strip())
+        except (TypeError, ValueError) as exc:
+            raise SettingsError(f"第 {index} 条话术的优先级必须是整数") from exc
+        # 保留 id、reply_type、followup、note 和扩展字段，避免一次简单编辑改变其他规则的行为。
+        item = dict(rule)
+        item.pop("keyword", None)
+        item.update(keywords=keywords, reply=reply, match=mode, priority=priority,
+                    enabled=bool(rule.get("enabled", True)))
         cleaned.append(item)
     if not cleaned:
         raise SettingsError("至少保留一条关键词话术")
-    config.rules.keyword_file.parent.mkdir(parents=True, exist_ok=True)
-    config.rules.keyword_file.write_text(
-        "# 由网页「话术与知识库」保存\n" + yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
-    )
-    return len(cleaned)
+    return cleaned
+
+
+def update_keywords(
+    config: Config, rules: list[dict[str, Any]], expected_revision: str | None = None,
+    *, active_rules: RuleSet | None = None,
+) -> dict[str, Any]:
+    cleaned = _prepare_keywords(rules)
+    prepared = parse_keyword_rules(cleaned)
+    text = "# 由网页「话术与知识库」保存\n" + yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False)
+    with _keyword_lock:
+        if expected_revision is not None and keyword_snapshot(config)["revision"] != expected_revision:
+            raise KeywordConflict("原文件已被修改。请先复制未保存的改动，再重新加载话术核对。")
+        _write_text_atomic(config.rules.keyword_file, text)
+        if active_rules is not None:
+            # 所有店铺引用同一 RuleSet。一次替换完整列表，不断开接待或清空首响统计。
+            active_rules.keywords = prepared
+        return {"count": len(cleaned), "revision": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+
+def save_keywords(config: Config, rules: list[dict[str, Any]]) -> int:
+    """保留已有 Python 调用方的返回类型。"""
+    return update_keywords(config, rules)["count"]
 
 
 # ---------------------------------------------------------------------------

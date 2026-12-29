@@ -42,7 +42,6 @@ from ..constants import (
     PDD_MALL_INFO_PATH,
     PDD_MOVE_CONVERSATION_PATH,
     PDD_SEND_MESSAGE_PATH,
-    PDD_SEND_TEXT_ERROR_CODE,
     PDD_SESSION_EXPIRED_CODE,
     PDD_SESSION_EXPIRED_KEYWORD,
     PDD_SHOP_INFO_PATH,
@@ -73,6 +72,10 @@ class PDDSessionExpired(PDDError):
 
 class PDDSendRejected(PDDError):
     """消息被平台拒绝（内容违规 / 频率限制 / 风控）。"""
+
+
+class PDDUnknownResponse(PDDError):
+    """没有可校验的业务回执。写操作不能直接重试。"""
 
 
 class PDDClient:
@@ -133,7 +136,7 @@ class PDDClient:
     def _parse_response(self, payload: Any) -> dict[str, Any]:
         """统一解析响应并识别登录态失效。"""
         if not isinstance(payload, dict):
-            raise PDDError(f"响应不是 JSON 对象: {str(payload)[:200]}", raw=payload)
+            raise PDDUnknownResponse("响应不是 JSON 对象", raw=payload)
 
         code = payload.get("error_code") or payload.get("errorCode")
         message = payload.get("error_msg") or payload.get("errorMsg") or payload.get("message") or ""
@@ -149,7 +152,7 @@ class PDDClient:
         if isinstance(result, dict):
             inner_code = result.get("error_code") or result.get("errorCode")
             inner_msg = result.get("error") or result.get("error_msg") or ""
-            if inner_code is not None and PDD_SESSION_EXPIRED_KEYWORD in str(inner_msg):
+            if str(inner_code) == str(PDD_SESSION_EXPIRED_CODE) or PDD_SESSION_EXPIRED_KEYWORD in str(inner_msg):
                 raise PDDSessionExpired(f"登录态已过期（{inner_msg}）", code=inner_code, raw=payload)
         return payload
 
@@ -187,7 +190,7 @@ class PDDClient:
                 try:
                     payload = json.loads(text)
                 except json.JSONDecodeError as exc:
-                    raise PDDError(f"响应不是合法 JSON: {text[:200]}", raw=text) from exc
+                    raise PDDUnknownResponse("响应不是合法 JSON", raw=text) from exc
                 return self._parse_response(payload)
 
             except urllib.error.HTTPError as exc:
@@ -393,7 +396,8 @@ class PDDClient:
             },
             "client": "WEB",
         }
-        payload = self.request("POST", PDD_SEND_MESSAGE_PATH, json_data=data)
+        # 远端可能已收件，响应丢失不能作为重发的依据。
+        payload = self.request("POST", PDD_SEND_MESSAGE_PATH, json_data=data, retries=1)
         return self._check_send_result(payload, kind="文本")
 
     def send_image(self, recipient_uid: Any, image_url: str) -> dict[str, Any]:
@@ -418,7 +422,7 @@ class PDDClient:
             },
             "client": "WEB",
         }
-        payload = self.request("POST", PDD_SEND_MESSAGE_PATH, json_data=data)
+        payload = self.request("POST", PDD_SEND_MESSAGE_PATH, json_data=data, retries=1)
         return self._check_send_result(payload, kind="图片")
 
     def send_goods_card(self, recipient_uid: Any, goods_id: Any, biz_type: int = 2) -> dict[str, Any]:
@@ -432,21 +436,23 @@ class PDDClient:
         }
         if anti_content:
             headers["anti-content"] = anti_content
-        payload = self.request("POST", PDD_GOODS_CARD_PATH, json_data=data, headers=headers)
+        payload = self.request("POST", PDD_GOODS_CARD_PATH, json_data=data, retries=1, headers=headers)
         return self._check_send_result(payload, kind="商品卡片")
 
     def _check_send_result(self, payload: dict[str, Any], kind: str = "消息") -> dict[str, Any]:
-        success = payload.get("success")
-        result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
-        inner_code = result.get("error_code")
-        inner_msg = result.get("error") or result.get("error_msg") or ""
-        if success is True and inner_code is None:
-            return payload
-        if inner_code is not None and str(inner_code) == str(PDD_SEND_TEXT_ERROR_CODE):
-            raise PDDSendRejected(f"{kind}发送被平台拒绝: {inner_msg or inner_code}", code=inner_code, raw=payload)
-        if success is True and inner_code is not None:
-            raise PDDSendRejected(f"{kind}发送失败: {inner_msg or inner_code}", code=inner_code, raw=payload)
-        raise PDDError(f"{kind}发送失败: {payload.get('error_msg') or payload}", raw=payload)
+        # 外层成功仅代表接口处理完成，还要核对业务层是否拒绝了消息或转接。
+        inner = payload.get("result")
+        result = inner if isinstance(inner, dict) else {}
+        for part in (result, payload):
+            code = part.get("error_code") or part.get("errorCode")
+            if part.get("success") is False or code not in (None, 0, "0", ""):
+                message = part.get("error") or part.get("error_msg") or part.get("errorMsg") or code
+                raise PDDSendRejected(f"{kind}被平台拒绝: {message or '业务失败'}", code=code, raw=payload)
+        if inner is False:
+            raise PDDSendRejected(f"{kind}被平台拒绝", raw=payload)
+        if payload.get("success") is not True:
+            raise PDDUnknownResponse(f"{kind}缺少成功回执", raw=payload)
+        return payload
 
     def move_conversation(
         self,
@@ -469,10 +475,8 @@ class PDDClient:
             },
             "client": "WEB",
         }
-        payload = self.request("POST", PDD_MOVE_CONVERSATION_PATH, json_data=data)
-        if payload.get("success") is not True:
-            raise PDDError(f"转人工失败: {payload.get('error_msg') or str(payload)[:200]}", raw=payload)
-        return payload
+        payload = self.request("POST", PDD_MOVE_CONVERSATION_PATH, json_data=data, retries=1)
+        return self._check_send_result(payload, kind="转人工")
 
     # ------------------------------------------------------------------
     # 会话 / 历史（可选能力，失败自动降级）

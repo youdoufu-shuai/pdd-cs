@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ def _make_config(tmp_path: Path) -> Path:
     """基于示例配置生成一份测试配置（数据目录指向临时目录）。"""
     text = (ROOT / "config" / "config.example.yaml").read_text(encoding="utf-8")
     text = text.replace("data_dir: data", f"data_dir: {tmp_path.as_posix()}")
+    text = text.replace("config/secrets/cookies.json", (tmp_path / "missing-cookie.json").as_posix())
     config = tmp_path / "config.yaml"
     config.write_text(text, encoding="utf-8")
     return config
@@ -22,6 +24,8 @@ def _make_config(tmp_path: Path) -> Path:
 
 def _run(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
     env = dict(os.environ)
+    if args and args[0] != "demo":
+        env = {key: value for key, value in env.items() if not key.startswith("PDD_CS_")}
     env["PYTHONPATH"] = str(ROOT)
     env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
@@ -48,6 +52,7 @@ def test_cli_simulate(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "关键词" in result.stdout or "keyword" in result.stdout
     assert "转人工" in result.stdout or "transfer" in result.stdout
+    assert "首轮回复预览" in result.stdout
 
 
 def test_cli_stats(tmp_path):
@@ -141,3 +146,54 @@ def test_cli_alert_test_disabled(tmp_path):
     result = _run(["alert-test", "--config", str(config)])
     assert result.returncode == 1
     assert "未启用" in result.stdout or "未配置" in result.stdout
+
+
+def test_isolated_demo_does_not_use_business_config(tmp_path, monkeypatch):
+    source = tmp_path / "broken.yaml"
+    source.write_text("invalid: [", encoding="utf-8")
+    monkeypatch.setenv("PDD_CS_CONFIG", str(source))
+    monkeypatch.setenv("PDD_CS_DATA_DIR", str(tmp_path / "production"))
+    monkeypatch.setenv("PDD_CS_HOST", "0.0.0.0")
+    monkeypatch.setenv("PDD_CS_AUTH_TOKEN", "synthetic-secret-for-demo-test")
+    result = _run(["demo", "--port", "0", "--no-browser", "--seconds", "1"])
+    assert result.returncode == 0, result.stderr
+    assert "http://127.0.0.1:" in result.stdout and "演示已结束" in result.stdout
+    assert "synthetic-secret" not in result.stdout
+    assert not (tmp_path / "production").exists()
+    assert source.read_text(encoding="utf-8") == "invalid: ["
+    assert _run(["demo", "--seconds", "-1"]).returncode == 2
+
+def test_second_process_cannot_start_a_worker_in_the_same_directory(tmp_path):
+    from pdd_cs.run_lock import exclusive_run
+
+    config = _make_config(tmp_path)
+    args = ["run", "--config", str(config), "--no-dashboard"]
+    with exclusive_run(tmp_path):
+        blocked = _run(args, timeout=12)
+        assert blocked.returncode == 1 and "已有接待进程" in blocked.stdout
+        assert not (tmp_path / "pdd_cs.db").exists()
+    # 锁文件仍然存在，原进程退出后应能正常获取；无面板且无登录态时应明确退出。
+    assert (tmp_path / ".pdd-cs.lock").exists()
+    unlocked = _run(args, timeout=12)
+    assert unlocked.returncode == 1 and "所有店铺均启动失败" in unlocked.stdout
+    assert "已有接待进程" not in unlocked.stdout
+
+
+def test_busy_dashboard_port_stops_before_any_shop_is_started(tmp_path):
+    config = _make_config(tmp_path)
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        result = _run(["run", "--port", str(busy.getsockname()[1]), "--config", str(config)], timeout=12)
+    assert result.returncode == 1
+    assert "尚未连接店铺" in result.stdout and "无法启动面板" in result.stdout
+    assert "所有店铺均启动失败" not in result.stdout
+    assert "尚未登录" not in result.stdout
+
+def test_simulation_rejects_disabled_shop_with_clear_message(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace(
+        "shops: []", "shops: [{id: closed, enabled: false}]"), encoding="utf-8")
+    result = _run(["simulate", "发货时间", "--config", str(cfg), "--shop", "closed"])
+    assert result.returncode == 2 and "启用状态" in result.stdout
+    assert "Traceback" not in result.stderr

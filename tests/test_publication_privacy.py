@@ -24,7 +24,8 @@ def test_example_config_has_no_notification_recipients(name):
 
 def test_private_paths_and_credential_signatures():
     for name in ("config/config.yaml", "config/secrets/shop.json", "data/private.db",
-                 ".env.production", "pdd-login-shop.json", "outputs/screenshot.png"):
+                 ".env.production", "pdd-login-shop.json", "outputs/screenshot.png",
+                 "export-12345.json", "exports/store.sqlite3-wal"):
         assert check.private_path(name)
     assert not check.private_path("deploy/.env.example")
     assert not check.private_path("config/secrets/.gitkeep")

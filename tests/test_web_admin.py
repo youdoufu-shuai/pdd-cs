@@ -9,7 +9,6 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-import yaml
 
 from pdd_cs import web_admin
 from pdd_cs.config import PROJECT_ROOT, Config
@@ -559,11 +558,22 @@ async def _http_scenario(tmp_path, monkeypatch):
         status, rules = await asyncio.to_thread(_get, base + "api/rules/keywords")
         assert status == 200 and rules["rules"]
         new_rules = rules["rules"] + [{"keywords": "网页关键词", "reply": "网页添加回复"}]
+        # 该场景上一步已停用唯一店铺，允许先准备规则，保存时不得改变接待状态。
+        assert not service.workers
+        original_rules = service.rules
         status, result = await asyncio.to_thread(
-            _post, base + "api/rules/keywords", {"rules": new_rules}
+            _post, base + "api/rules/keywords", {"rules": new_rules, "revision": rules["revision"]}
         )
         assert status == 200, result
         assert result["count"] == len(new_rules)
+        assert result["revision"] != rules["revision"]
+        assert service.rules is original_rules and not service.workers
+        assert service.rules.match_keyword("网页关键词").reply == "网页添加回复"
+        status, stale = await asyncio.to_thread(
+            _post, base + "api/rules/keywords", {"rules": rules["rules"], "revision": rules["revision"]}
+        )
+        assert status == 409 and "已被修改" in stale["error"]
+        assert service.rules.match_keyword("网页关键词").reply == "网页添加回复"
 
         # 人设 / 知识库
         status, result = await asyncio.to_thread(
@@ -631,3 +641,56 @@ async def _http_scenario(tmp_path, monkeypatch):
         if dashboard:
             dashboard.stop()
         await service.stop()
+
+def test_keyword_editor_preserves_advanced_settings_and_skips_reconnect(tmp_path):
+    config = _temp_config(tmp_path)
+    service = PDDAutoReplyService(config)
+    try:
+        initial = web_admin.keyword_snapshot(config)
+        extra = {
+            "id": "gift", "keywords": ["赠品", "礼品"], "match": "exact", "priority": 0,
+            "note": "仅精确咨询", "followup": "请查看商品说明", "enabled": True,
+            "reply_type": "IMAGE", "reply": "https://example.invalid/product.png",
+        }
+        saved = web_admin.update_keywords(config, initial["rules"] + [extra], initial["revision"],
+                                          active_rules=service.rules)
+        latest = web_admin.keyword_snapshot(config)
+        assert saved["revision"] == latest["revision"]
+        assert latest["rules"][-1] == extra
+        match = service.default_worker.decision.rules.match_keyword("礼品")
+        assert match.id == "gift" and match.priority == 0 and match.reply_type == "IMAGE"
+        assert match.followup == extra["followup"]
+        assert service.rules.match_keyword("礼品是什么") != match
+        with pytest.raises(web_admin.KeywordConflict):
+            web_admin.update_keywords(config, initial["rules"], initial["revision"])
+        assert web_admin.keyword_snapshot(config) == latest
+    finally:
+        service.store.close()
+
+
+@pytest.mark.parametrize("change", [
+    {"match": "broken"}, {"match": "regex", "keywords": "("}, {"priority": "abc"},
+    {"keywords": " | | "}, {"keywords": ["ok", 1]}, {"reply": ""},
+])
+def test_keyword_validation_leaves_existing_rules_intact(tmp_path, change):
+    config = _temp_config(tmp_path)
+    before = config.rules.keyword_file.read_bytes()
+    rule = {"keywords": "退款", "reply": "请查看订单", **change}
+    with pytest.raises(web_admin.SettingsError):
+        web_admin.save_keywords(config, [rule])
+    assert config.rules.keyword_file.read_bytes() == before
+
+
+def test_keyword_write_interrupted_keeps_original_and_cleans_up(tmp_path, monkeypatch):
+    config = _temp_config(tmp_path)
+    path = config.rules.keyword_file
+    before = path.read_bytes()
+
+    def fail_replace(*_args):
+        raise OSError("模拟文件写入失败")
+
+    monkeypatch.setattr(web_admin.os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        web_admin.save_keywords(config, [{"keyword": "试用", "reply": "请查看介绍"}])
+    assert path.read_bytes() == before
+    assert not list(path.parent.glob(".pdd-cs-*"))

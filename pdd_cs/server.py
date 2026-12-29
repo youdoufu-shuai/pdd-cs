@@ -10,6 +10,7 @@
     GET  /                          面板页面
     GET  /healthz                   健康检查
     GET  /api/status                聚合状态 + 各店铺状态
+    GET  /api/desk                  工作台快照（队列或会话分页，可选趋势）
     GET  /api/conversations         会话列表（?shop=&limit=&search=）
     GET  /api/messages              会话消息（?shop=&uid=）
     GET  /api/risk                  风控日志（?shop=&limit=）
@@ -19,12 +20,16 @@
     GET  /api/search                会话搜索（?q=&shop=）
     GET  /api/simulate              决策测试台（?text=&shop=）
     POST /api/simulate              {"text": "...", "shop": "..."}
+    POST /api/human/takeover        仅暂停本地自动回复
+    POST /api/human/resume          到下一条新进线恢复
+    POST /api/pending/finish        关闭已核实的会话轮次
 """
 from __future__ import annotations
 
 import hmac
 import json
 import logging
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,10 +51,11 @@ from .web_admin import (
     delete_shop,
     delete_shop_cookie,
     list_knowledge,
-    load_keywords,
+    KeywordConflict,
+    keyword_snapshot,
     read_knowledge,
     read_persona,
-    save_keywords,
+    update_keywords,
     settings_snapshot,
     shop_snapshots,
     style_options_snapshot,
@@ -75,7 +81,10 @@ _FALLBACK_PAGE = (
 
 def _load_page() -> str:
     try:
-        return _PAGE_PATH.read_text(encoding="utf-8")
+        html = _PAGE_PATH.read_text(encoding="utf-8")
+        for name in ("admin.css", "dashboard.css", "admin.js", "rules.js", "desk.js"):
+            html = html.replace("{{" + name + "}}", (_WEB_DIR / name).read_text(encoding="utf-8"))
+        return html.replace("{{VERSION}}", __version__)
     except OSError as exc:  # pragma: no cover
         logger.error("读取面板页面失败: %s", exc)
         return _FALLBACK_PAGE
@@ -139,6 +148,41 @@ def _normalized_origin(value: str) -> tuple[str, str, int] | None:
         return None
 
 
+class _DashboardSessions:
+    """当前面板进程的浏览器会话。访问令牌仅供登录验证，不直接写到 Cookie。"""
+
+    lifetime = 7 * 24 * 60 * 60
+    capacity = 128
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._expires: dict[str, float] = {}
+
+    def issue(self, previous: str) -> str:
+        now = time.monotonic()
+        value = secrets.token_urlsafe(32)
+        with self._lock:
+            self._expires.pop(previous, None)
+            while self._expires:
+                first = next(iter(self._expires))
+                if len(self._expires) < self.capacity and self._expires[first] > now:
+                    break
+                self._expires.pop(first)
+            self._expires[value] = now + self.lifetime
+        return value
+
+    def valid(self, value: str) -> bool:
+        with self._lock:
+            if self._expires.get(value, 0) > time.monotonic():
+                return True
+            self._expires.pop(value, None)
+        return False
+
+    def revoke(self, value: str) -> None:
+        with self._lock:
+            self._expires.pop(value, None)
+
+
 class DashboardServer:
     """把服务状态通过本地 HTTP 暴露给浏览器面板。"""
 
@@ -156,7 +200,10 @@ class DashboardServer:
             return f"http://{host}:{port}/"
         return f"http://{self.config.server.host}:{self.config.server.port}/"
 
-    def start(self) -> None:
+    def bind(self) -> None:
+        """在连接店铺前占用面板端口，避免重复启动时出现看不见的后台接待。"""
+        if self._httpd is not None:
+            return
         host = (self.config.server.host or "").strip()
         token = (self.config.server.auth_token or "").strip()
         if host not in {"127.0.0.1", "localhost", "::1", "[::1]"} and not token:
@@ -172,13 +219,22 @@ class DashboardServer:
             (self.config.server.host, self.config.server.port), handler
         )
         self._httpd.daemon_threads = True
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self.bind()
+        assert self._httpd is not None
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="dashboard", daemon=True)
         self._thread.start()
         logger.info("监控面板已启动: %s", self.url)
 
     def stop(self) -> None:
         if self._httpd:
-            self._httpd.shutdown()
+            if self._thread and self._thread.is_alive():
+                self._httpd.shutdown()
+                self._thread.join(timeout=2)
+            self._thread = None
             self._httpd.server_close()
             self._httpd = None
 
@@ -189,8 +245,10 @@ class DashboardServer:
         admin = self.admin
         auth_token = (config.server.auth_token or "").strip()
 
+        sessions = _DashboardSessions()
+
         class Handler(BaseHTTPRequestHandler):
-            server_version = "pdd-cs/2.1"
+            server_version = f"pdd-cs/{__version__}"
 
             def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
                 # Do not log the request target, client IP, headers, or body.
@@ -204,6 +262,7 @@ class DashboardServer:
 
             def end_headers(self) -> None:
                 self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 super().end_headers()
 
             def _send_json(
@@ -215,31 +274,27 @@ class DashboardServer:
                 self.send_header("Cache-Control", "no-store")
                 for name, value in headers or []:
                     self.send_header(name, value)
-                origin = (self.headers.get("Origin") or "").strip()
-                if origin.startswith("chrome-extension://"):
-                    self.send_header("Access-Control-Allow-Origin", origin)
-                    self.send_header("Vary", "Origin")
-                    self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Auth-Token")
-                    self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
             def do_OPTIONS(self) -> None:  # noqa: N802
-                origin = (self.headers.get("Origin") or "").strip()
                 self.send_response(204)
-                if origin.startswith("chrome-extension://"):
-                    self.send_header("Access-Control-Allow-Origin", origin)
-                    self.send_header("Vary", "Origin")
-                    self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Auth-Token")
-                    self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def _send_html(self, html: str, status: int = 200, headers: list | None = None) -> None:
-                body = html.encode("utf-8")
+                nonce = secrets.token_urlsafe(18)
+                body = html.replace("<script>", f'<script nonce="{nonce}">', 1).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'none'; style-src 'unsafe-inline'; "
+                    f"script-src 'nonce-{nonce}'; img-src 'self' data: blob:; "
+                    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                )
                 self.send_header("Cache-Control", "no-store")
                 for name, value in headers or []:
                     self.send_header(name, value)
@@ -247,7 +302,15 @@ class DashboardServer:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _cookie_header(self, token: str) -> str:
+            def _session_id(self) -> str:
+                for part in (self.headers.get("Cookie") or "").split(";"):
+                    name, _, value = part.strip().partition("=")
+                    if name == "pdd_cs_token":
+                        return value.strip()
+                return ""
+
+            def _cookie_header(self) -> str:
+                token = sessions.issue(self._session_id())
                 secure = (
                     "; Secure"
                     if (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
@@ -255,10 +318,11 @@ class DashboardServer:
                 )
                 return (
                     f"pdd_cs_token={token}; Path=/; HttpOnly; SameSite=Lax; "
-                    f"Max-Age=31536000{secure}"
+                    f"Max-Age={sessions.lifetime}{secure}"
                 )
 
             def _clear_cookie_header(self) -> str:
+                sessions.revoke(self._session_id())
                 secure = (
                     "; Secure"
                     if (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
@@ -267,19 +331,7 @@ class DashboardServer:
                 return f"pdd_cs_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}"
 
             def _serve_login(self) -> None:
-                self._send_html(
-                    LOGIN_HTML,
-                    headers=[
-                        ("X-Frame-Options", "DENY"),
-                        ("X-Content-Type-Options", "nosniff"),
-                        (
-                            "Content-Security-Policy",
-                            "default-src 'self'; style-src 'unsafe-inline'; "
-                            "script-src 'unsafe-inline'; img-src 'self' data:; "
-                            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-                        ),
-                    ],
-                )
+                self._send_html(LOGIN_HTML)
 
             def _client_ip(self) -> str:
                 ip = (self.headers.get("X-Real-IP") or "").strip()
@@ -324,15 +376,15 @@ class DashboardServer:
                 if not auth_token:
                     return True
                 supplied = (self.headers.get("X-Auth-Token") or "").strip()
-                if not supplied:
-                    for part in (self.headers.get("Cookie") or "").split(";"):
-                        name, _, value = part.strip().partition("=")
-                        if name == "pdd_cs_token":
-                            supplied = value.strip()
-                            break
-                if not supplied:
-                    supplied = (query.get("token", [""])[0] or "").strip()
-                return bool(supplied) and hmac.compare_digest(supplied, auth_token)
+                if supplied:
+                    return hmac.compare_digest(supplied.encode(), auth_token.encode())
+                if sessions.valid(self._session_id()):
+                    return True
+                # 旧书签只允许在首页交换会话。API 使用请求头或已登录 Cookie。
+                if self.command == "GET" and urlparse(self.path).path == "/":
+                    token = (query.get("token", [""])[0] or "").strip()
+                    return bool(token) and hmac.compare_digest(token.encode(), auth_token.encode())
+                return False
 
             def _reject(self) -> None:
                 if self.path.startswith("/api/"):
@@ -344,28 +396,27 @@ class DashboardServer:
                         status=401,
                     )
                     return
-                html = (
-                    "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
-                    "<title>需要访问令牌</title></head>"
-                    "<body style='font-family:system-ui,sans-serif;background:#f2f4f7;color:#152238;"
-                    "max-width:640px;margin:12vh auto;padding:0 24px;line-height:1.7'>"
-                    "<h2 style='color:#0f2742'>需要访问令牌</h2>"
-                    "<p>面板已启用访问令牌。请在地址后加 <code>?token=你的令牌</code>，"
-                    "首次访问成功后浏览器会记住。</p>"
-                    "<p style='color:#6b7a90'>令牌在 <code>config/config.yaml</code> 的 "
-                    "<code>server.auth_token</code>，或服务器环境变量 "
-                    "<code>PDD_CS_AUTH_TOKEN</code>。</p></body></html>"
-                )
-                self._send_html(html, status=401)
+                self._send_html(LOGIN_HTML, status=401)
 
-            def _read_json(self) -> dict:
+            def _read_json(self) -> dict | None:
+                """拒绝损坏的请求，不能把错误的 JSON 当成空表单保存。"""
                 try:
-                    length = int(self.headers.get("Content-Length") or 0)
-                    raw = self.rfile.read(length) if length else b"{}"
-                    data = json.loads(raw.decode("utf-8") or "{}")
-                    return data if isinstance(data, dict) else {}
-                except (ValueError, json.JSONDecodeError):
-                    return {}
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length > 2 * 1024 * 1024:
+                        self.close_connection = True
+                        self._send_json({"error": "请求体超过 2 MiB，请分批提交"}, status=413)
+                        return None
+                    if length <= 0 or self.headers.get("Transfer-Encoding"):
+                        raise ValueError
+                    raw = self.rfile.read(length)
+                    data = json.loads(raw.decode("utf-8"))
+                    if not isinstance(data, dict):
+                        raise ValueError
+                    return data
+                except (ValueError, RecursionError):
+                    self.close_connection = True
+                    self._send_json({"error": "请求体必须是有效的 JSON 对象"}, status=400)
+                    return None
 
             def _discard_post_body(self) -> None:
                 """拒绝请求时安全排空请求体，避免连接被重置。"""
@@ -387,9 +438,6 @@ class DashboardServer:
             def _post_origin_ok(self) -> bool:
                 # 反向代理的访问凭据也是浏览器的隐式权限，必须阻止跨站 POST。
                 origin = self.headers.get("Origin")
-                # 浏览器扩展登录同步：仍要求 X-Auth-Token，只允许扩展来源。
-                if origin and origin.strip().startswith("chrome-extension://"):
-                    return True
                 if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
                     return False
                 if origin is None:
@@ -429,16 +477,18 @@ class DashboardServer:
                     )
                     return
                 data = self._read_json()
+                if data is None:
+                    return
                 supplied = str(data.get("token") or "").strip()
                 if not auth_token:
                     self._send_json({"ok": True, "auth_required": False})
                     return
-                if supplied and hmac.compare_digest(supplied, auth_token):
+                if supplied and hmac.compare_digest(supplied.encode(), auth_token.encode()):
                     self._clear_login_failures(ip)
                     logger.info("dashboard: 登录成功")
                     self._send_json(
                         {"ok": True, "auth_required": True},
-                        headers=[("Set-Cookie", self._cookie_header(auth_token))],
+                        headers=[("Set-Cookie", self._cookie_header())],
                     )
                     return
                 self._record_login_failure(ip)
@@ -501,19 +551,8 @@ class DashboardServer:
                 if path == "/":
                     headers: list[tuple[str, str]] = []
                     query_token = (query.get("token", [""])[0] or "").strip()
-                    if auth_token and query_token:
-                        secure = (
-                            "; Secure"
-                            if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
-                            else ""
-                        )
-                        headers.append(
-                            (
-                                "Set-Cookie",
-                                f"pdd_cs_token={auth_token}; Path=/; HttpOnly; SameSite=Lax; "
-                                f"Max-Age=31536000{secure}",
-                            )
-                        )
+                    if auth_token and query_token and hmac.compare_digest(query_token.encode(), auth_token.encode()):
+                        headers.append(("Set-Cookie", self._cookie_header()))
                     self._send_html(PAGE_HTML, headers=headers)
                     return
                 if path == "/healthz":
@@ -581,6 +620,9 @@ class DashboardServer:
                 if path == "/api/login/chrome/session":
                     self._send_json({"ok": True, **admin.get_chrome_install()})
                     return
+                if path == "/api/login/export" and getattr(service, "demo_mode", False):
+                    self._send_json({"error": "演示模式不导出登录信息"}, status=403)
+                    return
                 if path == "/api/login/export":
                     shop_id = (query.get("shop_id", [""])[0] or "").strip()
                     if not shop_id:
@@ -621,7 +663,10 @@ class DashboardServer:
                         self._send_json({"ok": True, "files": list_knowledge(service.config)})
                     return
                 if path == "/api/rules/keywords":
-                    self._send_json({"ok": True, "rules": load_keywords(service.config)})
+                    try:
+                        self._send_json({"ok": True, **keyword_snapshot(service.config)})
+                    except SettingsError as exc:
+                        self._send_json({"error": str(exc)}, status=400)
                     return
                 if path == "/api/service/lint":
                     report = service.lint()
@@ -642,13 +687,32 @@ class DashboardServer:
                         }
                     )
                     return
+                if path == "/api/desk":
+                    limit = max(1, min(100, _int(query.get("limit", ["8"])[0], 8)))
+                    offset = max(0, _int(query.get("offset", ["0"])[0], 0))
+                    days = _int(query.get("days", ["0"])[0], -1)
+                    mode = query.get("mode", ["pending"])[0]
+                    if days not in (0, 7, 14, 30) or mode not in ("pending", "conversations") or offset > 10000000:
+                        self._send_json({"error": "列表或日期范围无效"}, status=400)
+                        return
+                    try:
+                        result = service.desk(
+                            shop_id=shop, limit=limit, offset=offset, days=days,
+                            kind=query.get("kind", ["all"])[0],
+                            search=query.get("search", [""])[0][:200], conversations=mode == "conversations",
+                        )
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=400)
+                        return
+                    self._send_json(result)
+                    return
                 if path == "/api/status":
                     status = service.status()
                     status["refresh_seconds"] = config.dashboard.refresh_seconds
                     self._send_json(status)
                     return
                 if path == "/api/conversations":
-                    limit = _int(query.get("limit", ["50"])[0], 50)
+                    limit = min(500, max(1, _int(query.get("limit", ["50"])[0], 50)))
                     search = query.get("search", [""])[0]
                     self._send_json(
                         {"data": service.store.list_conversations(limit, shop_id=shop, search=search)}
@@ -656,18 +720,16 @@ class DashboardServer:
                     return
                 if path == "/api/messages":
                     uid = query.get("uid", [""])[0]
-                    limit = _int(query.get("limit", ["50"])[0], 50)
+                    limit = min(500, max(1, _int(query.get("limit", ["50"])[0], 50)))
                     target_shop = shop or (service.default_worker.shop_id if service.default_worker else "default")
-                    self._send_json(
-                        {"data": service.store.get_messages(uid, limit, shop_id=target_shop) if uid else []}
-                    )
+                    self._send_json(service.store.conversation_snapshot(uid, limit, target_shop))
                     return
                 if path == "/api/risk":
-                    limit = _int(query.get("limit", ["50"])[0], 50)
+                    limit = min(500, max(1, _int(query.get("limit", ["50"])[0], 50)))
                     self._send_json({"data": service.store.list_risk_logs(limit, shop_id=shop)})
                     return
                 if path == "/api/pending":
-                    self._send_json({"data": service.pending(shop_id=shop)})
+                    self._send_json(service.pending_page(shop_id=shop))
                     return
                 if path == "/api/insights":
                     self._send_json(service.insights(shop_id=shop))
@@ -679,7 +741,7 @@ class DashboardServer:
                     return
                 if path == "/api/search":
                     term = query.get("q", [""])[0]
-                    limit = _int(query.get("limit", ["30"])[0], 30)
+                    limit = min(500, max(1, _int(query.get("limit", ["30"])[0], 30)))
                     self._send_json({"data": service.search(term, shop_id=shop, limit=limit)})
                     return
                 if path == "/api/simulate":
@@ -717,8 +779,12 @@ class DashboardServer:
                     )
                     return
                 data = self._read_json()
+                if data is None:
+                    return
                 try:
                     self._dispatch_post(path, data)
+                except KeywordConflict as exc:
+                    self._send_json({"error": str(exc)}, status=409)
                 except SettingsError as exc:
                     self._send_json({"error": str(exc)}, status=400)
                 except Exception as exc:  # noqa: BLE001
@@ -726,6 +792,12 @@ class DashboardServer:
                     self._send_json({"error": f"操作失败：{exc}"}, status=500)
 
             def _dispatch_post(self, path: str, data: dict) -> None:
+                if getattr(service, "demo_mode", False) and path not in {
+                    "/api/auth/logout", "/api/simulate", "/api/human/resume",
+                    "/api/human/takeover", "/api/pending/finish",
+                }:
+                    self._send_json({"error": "演示模式只允许模拟接待与决策测试，未保存任何设置"}, status=403)
+                    return
                 if path == "/api/auth/logout":
                     self._send_json(
                         {"ok": True},
@@ -739,16 +811,17 @@ class DashboardServer:
                         return
                     self._send_json(service.simulate(text, shop_id=data.get("shop") or None))
                     return
-                if path == "/api/human/resume":
+                if path in ("/api/human/resume", "/api/human/takeover", "/api/pending/finish"):
                     try:
-                        result = service.resume_ai(
-                            str(data.get("uid") or ""),
-                            shop_id=data.get("shop") or data.get("shop_id") or None,
-                        )
+                        result = service.submit(service.manage_conversation(
+                            path.rsplit("/", 1)[1], str(data.get("uid") or "").strip(),
+                            str(data.get("shop") or data.get("shop_id") or "").strip() or None,
+                            data.get("inbound_count"),
+                        ))
                     except ValueError as exc:
                         self._send_json({"error": str(exc)}, status=400)
                         return
-                    self._send_json(result)
+                    self._send_json(result, status=200 if result.get("ok") else 409)
                     return
                 if path == "/api/settings":
                     apply_settings(service.config, data)
@@ -852,14 +925,20 @@ class DashboardServer:
                     return
                 if path == "/api/rules/keywords":
                     rules = data.get("rules") or []
-                    count = save_keywords(service.config, rules)
-                    reload_result = self._reload()
+                    saved = update_keywords(service.config, rules, data.get("revision"), active_rules=service.rules)
+                    status = service.status()
+                    reload_result = {
+                        "setup_mode": status["setup_mode"],
+                        "online_shops": status["online_shops"],
+                        "shops": shop_snapshots(service.config, service.workers),
+                        "warnings": status["startup_errors"],
+                    }
                     lint_report = service.lint()
                     self._send_json(
                         {
                             **reload_result,
                             "ok": True,
-                            "count": count,
+                            **saved,
                             "lint": {
                                 "ok": lint_report.ok,
                                 "summary": lint_report.summary(),

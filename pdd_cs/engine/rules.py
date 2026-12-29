@@ -213,6 +213,11 @@ def _load_keywords(path: Path) -> list[KeywordRule]:
     if not isinstance(raw, list):
         logger.error("%s 应为规则列表", path)
         return []
+    return parse_keyword_rules(raw)
+
+
+def parse_keyword_rules(raw: list[dict[str, Any]]) -> list[KeywordRule]:
+    """文件加载和网页即时更新共用同一套字段及默认值。"""
     rules: list[KeywordRule] = []
     for index, item in enumerate(raw):
         if not isinstance(item, dict):

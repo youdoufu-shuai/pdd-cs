@@ -29,6 +29,10 @@ htmlcov/
 pdd-login-*
 *登录信息*
 outputs/
+export-*.json
+.pdd-cs.lock
+.pdd-cs-*
+.pdd-backup-*.tmp
 .tmp_pdd_*
 deploy/*-personal.*
 deploy/*_personal.*

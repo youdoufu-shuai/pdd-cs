@@ -72,7 +72,7 @@ DEFAULTS: dict[str, Any] = {
         "host": "127.0.0.1",
         "port": 38617,  # 默认使用不常见的高位端口，避免和别人/系统服务冲突
         "auto_open_dashboard": False,
-        "auth_token": "",  # 非本机访问时必填；页面 ?token=xxx 或 X-Auth-Token
+        "auth_token": "",  # 非本机访问时必填；网页表单登录或 X-Auth-Token
     },
     "pdd": {
         "base_url": "https://mms.pinduoduo.com",
@@ -144,7 +144,7 @@ DEFAULTS: dict[str, Any] = {
             "no_reason_remark": "智能客服转人工",
             "assign_cs_name": "",
             "fallback_to_manual": True,
-            "notify_message": "已为您转接人工客服，请稍等片刻～",
+            "notify_message": "正在为您转接人工客服，请稍等片刻～",
         },
         "transfer_keywords": [
             "人工", "转人工", "真人", "客服人工", "投诉", "举报", "12315", "工商局",

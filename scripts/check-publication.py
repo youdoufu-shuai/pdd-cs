@@ -40,7 +40,9 @@ def private_path(name: str) -> bool:
         or name.startswith("config/secrets/") and path.name != ".gitkeep"
         or bool(LOCAL_DIRS.intersection(path.parts[:-1]))
         or any("chrome-profile" in part or part.startswith("chrome-shot") for part in path.parts)
-        or lower.startswith(("pdd-login-", ".tmp_pdd_"))
+        or lower.startswith(("pdd-login-", ".tmp_pdd_", ".pdd-cs-", ".pdd-backup-"))
+        or lower.startswith("export-") and lower.endswith(".json")
+        or lower == ".pdd-cs.lock"
         or "登录信息" in name
         or lower == ".env" or lower.startswith(".env.") and lower != ".env.example"
         or lower.endswith((".local.yaml", ".local.json", ".bak"))

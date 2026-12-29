@@ -112,7 +112,7 @@ class QCScanner:
         days: Optional[int] = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        days = days or self.config.qc.days
+        days = min(365, max(1, days or self.config.qc.days))
         key = (shop_id or "all", days)
         now = time.monotonic()
         cached = self._cache.get(key)
@@ -125,7 +125,8 @@ class QCScanner:
         hits: list[QCHit] = []
         for dialogue in dialogues:
             hits.extend(self._scan_dialogue(dialogue))
-        hits.sort(key=lambda h: (SEVERITY_ORDER.get(h.severity, 9), h.created_at), reverse=False)
+        hits.sort(key=lambda h: h.created_at, reverse=True)
+        hits.sort(key=lambda h: SEVERITY_ORDER.get(h.severity, 9))
         summary = {
             "high": sum(1 for h in hits if h.severity == "high"),
             "medium": sum(1 for h in hits if h.severity == "medium"),
@@ -140,6 +141,8 @@ class QCScanner:
             "hits": [h.to_dict() for h in hits],
             "summary": summary,
         }
+        if len(self._cache) >= 64:
+            self._cache.clear()
         self._cache[key] = (now, result)
         return result
 
@@ -152,7 +155,6 @@ class QCScanner:
         hits: list[QCHit] = []
 
         outbound: list[str] = []
-        last_in = None
         first_in_at = None
         first_out_after_in_at = None
 
@@ -161,7 +163,6 @@ class QCScanner:
             created = str(message.get("created_at") or "")
             direction = message.get("direction")
             if direction == "in":
-                last_in = created
                 if first_in_at is None:
                     first_in_at = created
                 hits.extend(self._check_inbound(shop_id, uid, nickname, content, created))
@@ -173,7 +174,8 @@ class QCScanner:
                 hits.extend(self._check_outbound(shop_id, uid, nickname, content, created))
 
         # 未回复
-        if messages and messages[-1].get("direction") == "in":
+        if (messages and messages[-1].get("direction") == "in"
+                and dialogue.get("last_result") not in ("handled", "blacklisted", "filtered")):
             rule = self._rule("unanswered")
             if rule:
                 hits.append(

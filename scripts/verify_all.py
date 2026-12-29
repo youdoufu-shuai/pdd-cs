@@ -114,14 +114,13 @@ async def main(verbose: bool = False) -> int:
         ACTION_RISK_BLOCKED,
         ACTION_TRANSFER,
     )
-    from pdd_cs.engine.compliance import ComplianceGuard
     from pdd_cs.engine.knowledge import KnowledgeBase
     from pdd_cs.engine.rules import KeywordRule
     from pdd_cs.engine.service import PDDAutoReplyService
     from pdd_cs.engine.sla import SLATracker
     from pdd_cs.pdd.api import PDDClient
     from pdd_cs.pdd.auth import CookieStore, parse_cookie_text, validate_cookies
-    from pdd_cs.pdd.message import ChatEvent, parse_message
+    from pdd_cs.pdd.message import ChatEvent
     from pdd_cs.pdd.channel import PDDChannel
     from pdd_cs.server import DashboardServer
     from pdd_cs.store import Store
@@ -554,11 +553,11 @@ async def main(verbose: bool = False) -> int:
             html = _http_json(base + "healthz")  # 先确认服务
             assert html["ok"] is True
             page = urllib.request.urlopen(base, timeout=5).read().decode("utf-8")
-            for marker in ("运行中心", "运营概览", "会话监控", "风控与合规事件", "接待策略", "决策测试台"):
+            for marker in ("接待工作台", "运营洞察", "决策测试台", "店铺与登录", "话术与知识库", "系统设置", "第一次接待前"):
                 assert marker in page, f"页面缺少板块: {marker}"
-            return "商务风格页面 6 个板块齐全"
+            return "六个页面和接待引导齐全"
 
-        await check("面板页面（商务多彩风格 + 新手引导）", _panel_page)
+        await check("接待工作台与新手引导", _panel_page)
 
         async def _panel_apis():
             status = _http_json(base + "api/status")
@@ -641,8 +640,31 @@ async def main(verbose: bool = False) -> int:
 
     await check("CLI export", _cli_export)
 
+    async def _cli_backup():
+        import sqlite3
+        from contextlib import closing
+
+        target = tmp / "cli-backup.sqlite3"
+        command = ["backup", "--config", str(cli_cfg), "--output", str(target)]
+        result = await asyncio.to_thread(_run_cli, command)
+        assert result.returncode == 0 and target.is_file(), result.stderr
+        with closing(sqlite3.connect(target)) as snapshot:
+            assert snapshot.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        again = await asyncio.to_thread(_run_cli, command)
+        assert again.returncode != 0 and "已存在" in again.stdout
+        return "快照完整且拒绝同名覆盖"
+
+    await check("CLI backup", _cli_backup)
+
+    async def _cli_demo():
+        result = await asyncio.to_thread(_run_cli, ["demo", "--no-browser", "--port", "0", "--seconds", "1"])
+        assert result.returncode == 0 and "演示已结束" in result.stdout, result.stderr
+        return "双店铺演示可启动和退出"
+
+    await check("CLI demo", _cli_demo)
+
     async def _cli_doctor():
-        result = await asyncio.to_thread(_run_cli, ["doctor", "--config", str(cli_cfg)])
+        result = await asyncio.to_thread(_run_cli, ["doctor", "--offline", "--config", str(cli_cfg)])
         assert result.returncode in (0, 1)
         assert "环境自检" in result.stdout and "Cookie" in result.stdout
         return "自检流程完整"

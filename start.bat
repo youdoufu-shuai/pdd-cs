@@ -62,10 +62,16 @@ if errorlevel 1 (
   )
 )
 
+if /I "%~1"=="--demo" (
+  "%VPY%" -m pdd_cs demo --seconds 0
+  exit /b !errorlevel!
+)
+
 rem ---------- 3. 配置 ----------
 if not exist "config\config.yaml" (
   echo [3/3] 生成默认配置...
   "%VPY%" -m pdd_cs setup --yes
+  if errorlevel 1 exit /b 1
 )
 if not exist "config\secrets" mkdir "config\secrets"
 

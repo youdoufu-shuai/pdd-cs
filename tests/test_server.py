@@ -25,28 +25,23 @@ def _post(url: str, payload: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def test_page_is_business_style():
-    """页面为浅色商务风格，含关键板块与中文文案。"""
-    assert "运行中心" in PAGE_HTML
-    assert "运营概览" in PAGE_HTML
-    assert "会话监控" in PAGE_HTML
-    assert "风控与合规事件" in PAGE_HTML
-    assert "接待策略" in PAGE_HTML
-    assert "决策测试台" in PAGE_HTML
-    assert "待处理队列" in PAGE_HTML
-    assert "运营洞察" in PAGE_HTML
-    assert "会话质检" in PAGE_HTML
-    assert "全部店铺" in PAGE_HTML
-    assert "#f2f4f7" in PAGE_HTML  # 浅灰背景
-    assert "--navy" in PAGE_HTML  # 深蓝品牌色
-    # v1.3 多彩商务主题：KPI 色带 / 彩色店铺徽标 / 新手引导
-    assert "kpi-blue" in PAGE_HTML and "kpi-teal" in PAGE_HTML
-    assert "data-tone=" in PAGE_HTML
-    assert "shop-pill" in PAGE_HTML
-    assert "新手引导" in PAGE_HTML and "三步开始接待" in PAGE_HTML
-    for marker in ("店铺与登录", "系统设置", "话术与知识库", "扫码登录", "粘贴 Cookie", "id=\"login-modal\""):
-        assert marker in PAGE_HTML, f"缺少网页设置中心元素: {marker}"
-    assert "linear-gradient" in PAGE_HTML  # 允许克制的渐变（顶栏/KPI 色带）
+def test_dashboard_has_navigation_onboarding_and_interactive_queue():
+    """可访问的六个独立页面和首次接待流程，在安装包内也应完整。"""
+    for name, label in (("overview", "接待工作台"), ("insights", "运营洞察"),
+                        ("testing", "决策测试台"), ("shops", "店铺与登录"),
+                        ("settings", "系统设置"), ("content", "话术与知识库")):
+        assert f'data-view="{name}"' in PAGE_HTML
+        assert f'id="view-{name}"' in PAGE_HTML
+        assert label in PAGE_HTML
+    for marker in ("运行中心", "会话监控", "风控与合规事件", "接待策略", "待处理队列",
+                   "会话质检", "全部店铺", "扫码登录", "粘贴 Cookie", 'id="login-modal"',
+                   'id="queue-filters"', 'id="conv-search"', 'id="trend-plot"', 'id="resume-ai-btn"',
+                   'id="finish-btn"', 'id="show-menu"', 'aria-label="工作台导航"', ":focus-visible",
+                   "prefers-reduced-motion"):
+        assert marker in PAGE_HTML, marker
+    assert PAGE_HTML.index("准备话术") < PAGE_HTML.index("模拟咨询") < PAGE_HTML.index("连接店铺")
+    for name in ("admin.css", "dashboard.css", "admin.js", "rules.js", "desk.js"):
+        assert "{{" + name + "}}" not in PAGE_HTML
 
 
 def test_dashboard_endpoints(service):
@@ -172,6 +167,7 @@ def test_dashboard_auth_token(service):
         assert code == 200 and json.loads(body)["ok"] is True
         set_cookie = headers.get("Set-Cookie", "")
         assert "pdd_cs_token=" in set_cookie and "HttpOnly" in set_cookie and "SameSite=Lax" in set_cookie
+        assert token not in set_cookie
         cookie = set_cookie.split(";", 1)[0]
         code, body, _ = _request(base, headers={"Cookie": cookie})
         assert code == 200 and "运行中心" in body
@@ -195,6 +191,8 @@ def test_dashboard_auth_token(service):
             base + "api/auth/logout", method="POST", payload={}, headers={"Cookie": cookie}
         )
         assert code == 200 and "Max-Age=0" in headers.get("Set-Cookie", "")
+        code, _, _ = _request(base + "api/desk", headers={"Cookie": cookie})
+        assert code == 401
         code, body, _ = _request(base + "api/status")
         assert code == 401
 
@@ -252,3 +250,119 @@ def test_public_bind_requires_token(service):
     with pytest.raises(RuntimeError) as excinfo:
         dashboard.start()
     assert "auth_token" in str(excinfo.value)
+
+def _ask(service, uid, shop_id="default"):
+    service.store.record_inbound(
+        uid=uid, nickname="小雨", role="OTHER", context_type="text", content="还有其他颜色吗？",
+        shop_id=shop_id,
+    )
+
+
+def test_desk_pagination_scope_and_validation(service, monkeypatch):
+    for i in range(17):
+        _ask(service, f"c-{i:03}")
+    _ask(service, "c-000", "other")
+    service.config.server.port = 0
+    service.config.pending.max_items = 5
+    dashboard = DashboardServer(service.config, service)
+    dashboard.start()
+    try:
+        base = dashboard.url + "api/desk?"
+        monkeypatch.setattr(service.qc, "scan", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不应质检")))
+        full = json.loads(_get(base + "days=7&limit=100"))
+        assert full["page"]["counts"]["all"] == full["status"]["pending_count"] == 18
+        assert len(full["page"]["data"]) == 5
+        assert "pending" not in full["status"]
+        assert len(full["daily"]) == 7
+        assert full["daily"][-1]["inbound_messages"] == full["status"]["today"]["inbound_messages"]
+        page = json.loads(_get(base + "shop=default&offset=15&limit=5"))
+        assert "daily" not in page
+        assert not page["page"]["has_more"] and page["page"]["total"] == 17
+        assert [row["uid"] for row in page["page"]["data"]] == ["c-015", "c-016"]
+        assert {row["shop_id"] for row in page["page"]["data"]} == {"default"}
+        search = json.loads(_get(base + "shop=default&mode=conversations&search=c-00&limit=3"))
+        assert search["page"]["has_more"] and len(search["page"]["data"]) == 3
+        assert json.loads(_get(base + "kind=failed"))["page"]["total"] == 0
+        for bad in ("days=1", "days=month", "mode=all", "kind=bad", "offset=99999999999999999999999"):
+            assert _request(base + bad)[0] == 400
+        for days in (14, 30):
+            assert len(json.loads(_get(base+f"days={days}"))["daily"]) == days
+    finally:
+        dashboard.stop()
+
+
+def test_desk_requires_auth_and_ends_only_this_round(service):
+    _ask(service, "buyer")
+    _ask(service, "buyer", "other")
+    token = "temporary-desk-access-for-test"
+    service.config.server.auth_token = token
+    service.config.server.port = 0
+    dashboard = DashboardServer(service.config, service)
+    dashboard.start()
+    try:
+        api = dashboard.url + "api/"
+        data = {"uid": "buyer", "shop": "default", "inbound_count": 1}
+
+        def post(path, **updates):
+            return _request(api+path, token, "POST", {**data, **updates})[0]
+
+        for path in ("desk", "messages?uid=buyer"):
+            assert _request(api+path)[0] == 401
+        for path in ("human/takeover", "human/resume", "pending/finish"):
+            assert _request(api+path, method="POST", payload=data)[0] == 401
+        assert post("human/takeover", shop="missing") == 400
+        assert post("human/takeover") == 200
+        assert service.store.get_human_takeover("buyer") is not None
+        assert service.store.get_human_takeover("buyer", shop_id="other") is None
+        snapshot = json.loads(_request(api+"messages?uid=buyer&shop=default", token)[1])
+        assert snapshot["conversation"]["pending"]
+        assert snapshot["conversation"]["inbound_count"] == len(snapshot["data"]) == 1
+        _ask(service, "buyer")
+        assert post("pending/finish", inbound_count=True) == 400
+        assert post("pending/finish") == 409
+        assert post("pending/finish", inbound_count=2) == 200
+        assert post("pending/finish", inbound_count=2) == 409
+        assert service.store.get_human_takeover("buyer") is not None
+        assert not service.pending("default")
+        assert post("human/resume") == 200
+        assert not service.store.get_human_takeover("buyer")
+        assert len(service.pending("other")) == 1
+        _ask(service, "buyer")
+        assert len(service.pending("default")) == 1
+        assert len(service.store.get_messages("buyer")) == 3
+        assert service.store.get_conversation("buyer")["outbound_count"] == 0
+    finally:
+        dashboard.stop()
+
+
+def test_html_protection_and_demo_write_barrier(service):
+    service.demo_mode = True
+    service.config.server.port = 0
+    dashboard = DashboardServer(service.config, service)
+    dashboard.start()
+    try:
+        base = dashboard.url
+        code, html, headers = _request(base)
+        assert code == 200 and "{{" + "desk.js}}" not in html
+        assert headers["X-Frame-Options"] == "DENY"
+        policy = headers["Content-Security-Policy"]
+        assert "script-src 'nonce-" in policy and '<script nonce="' in html
+        assert _request(base)[2]["Content-Security-Policy"] != policy
+        assert json.loads(_get(base + "api/desk"))["demo"]
+        assert _request(base + "api/login/export?shop_id=default")[0] == 403
+        for path in ("settings", "settings/test-llm", "settings/test-alert", "login/browser", "login/cookie",
+                     "shops/delete", "service/reload", "content/persona", "rules/keywords"):
+            assert _request(base + "api/" + path, method="POST", payload={})[0] == 403
+        assert _request(base+"api/simulate", method="POST", payload={"text": "你好"})[0] == 200
+        ext = {"Origin": "chrome-extension://test"}
+        assert _request(base+"api/simulate", method="POST", payload={"text": "你好"}, headers=ext)[0] == 403
+        assert "Access-Control-Allow-Origin" not in _request(base+"api/desk", headers=ext)[2]
+        for raw in (b"", b"{", b"null", b"[]", b"\xff"):
+            req = urllib.request.Request(base+"api/settings", data=raw, headers={"Content-Type":"application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=3):
+                    raise AssertionError("错误请求不应被当成配置")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 400
+    finally:
+        dashboard.stop()

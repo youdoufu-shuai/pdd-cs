@@ -52,6 +52,11 @@ if ! "$VPY" -m pip install --disable-pip-version-check -q -r requirements.txt; t
     -i https://pypi.tuna.tsinghua.edu.cn/simple
 fi
 
+if [ "${1:-}" = "--demo" ]; then
+  shift
+  exec "$VPY" -m pdd_cs demo --seconds 0 "$@"
+fi
+
 # ---------- 3. 配置 ----------
 if [ ! -f "config/config.yaml" ]; then
   echo "[3/3] 生成默认配置..."

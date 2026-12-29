@@ -23,7 +23,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ..config import PDDConfig
 from ..constants import PDD_WS_URL
-from .api import PDDClient, PDDError, PDDSessionExpired
+from .api import PDDClient, PDDSessionExpired
 from .message import ChatEvent, parse_ws_frame
 
 logger = logging.getLogger("pdd_cs.channel")

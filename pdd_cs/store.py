@@ -11,14 +11,26 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
+from .backup import private_output
 from .utils import iso, now_beijing
 
 DEFAULT_SHOP = "default"
+# 与局部索引共同使用，扫描候选队列而非扫描所有历史买家。
+_OPEN_RESULTS = ("transfer", "transfer_failed", "transfer_waiting", "failed", "unconfirmed")
+_OPEN_LIST = "(" + ",".join(f"'{value}'" for value in _OPEN_RESULTS) + ")"
+_QUEUE_CANDIDATE = (
+    f"waiting_since IS NOT NULL OR human_takeover_until IS NOT NULL OR last_result IN {_OPEN_LIST}"
+)
+_PENDING = (
+    f"COALESCE(last_result,'')<>'handled' AND ({_QUEUE_CANDIDATE}) AND "
+    f"(waiting_since IS NOT NULL OR human_takeover_until>? OR last_result IN {_OPEN_LIST})"
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -34,8 +46,11 @@ CREATE TABLE IF NOT EXISTS conversations (
     last_result         TEXT DEFAULT '',
     last_order          TEXT,
     updated_at          TEXT,
+    waiting_since       TEXT,
     PRIMARY KEY (shop_id, uid)
 );
+CREATE INDEX IF NOT EXISTS idx_conversations_recent ON conversations(COALESCE(last_in_at,updated_at) DESC, shop_id, uid);
+CREATE INDEX IF NOT EXISTS idx_conversations_inbound ON conversations(last_in_at, shop_id);
 CREATE TABLE IF NOT EXISTS messages (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     shop_id      TEXT NOT NULL DEFAULT 'default',
@@ -46,6 +61,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content      TEXT,
     msg_id       TEXT,
     platform_time REAL,
+    is_attempt   INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_shop_uid ON messages(shop_id, uid, id);
@@ -69,6 +85,7 @@ CREATE TABLE IF NOT EXISTS replies (
 );
 CREATE INDEX IF NOT EXISTS idx_replies_created ON replies(created_at);
 CREATE INDEX IF NOT EXISTS idx_replies_shop ON replies(shop_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_replies_customer ON replies(shop_id, uid, id);
 CREATE TABLE IF NOT EXISTS risk_logs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     shop_id    TEXT NOT NULL DEFAULT 'default',
@@ -110,65 +127,133 @@ class Store:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10)
         self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._migrate_if_needed()
-            self._conn.executescript(SCHEMA)
+        self._wal = False
+        try:
+            with self._lock, self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._migrate_if_needed()
             try:
-                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._wal = self._conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
             except sqlite3.DatabaseError:
                 pass
-            self._conn.commit()
+        except Exception:
+            self._conn.close()
+            raise
 
-    # ------------------------------------------------------------------
-    # 迁移：旧版单店铺表 → 多店铺表（旧表保留 legacy 备份）
-    # ------------------------------------------------------------------
     def _table_columns(self, table: str) -> list[str]:
-        try:
-            rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
-        except sqlite3.DatabaseError:
-            return []
-        return [str(row[1]) for row in rows]
+        return [row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")]
 
     def _migrate_if_needed(self) -> None:
+        """建表、迁移、回填在同一个事务内进行，中途失败可以安全重试。"""
         columns = self._table_columns("conversations")
-        if not columns or "shop_id" in columns:
-            return
-        # 旧库：先改名保留备份，再按新结构重建并回填 default 店铺
-        stamp = now_beijing().strftime("%Y%m%d%H%M%S")
-        for table in _LEGACY_TABLES:
-            if self._table_columns(table):
-                self._conn.execute(f"ALTER TABLE {table} RENAME TO {table}_legacy_{stamp}")
-        self._conn.commit()
-        self._conn.executescript(SCHEMA)
-        cols_conv = self._table_columns(f"conversations_legacy_{stamp}")
-        if cols_conv:
-            def _col(name: str, default: str = "''") -> str:
-                return name if name in cols_conv else default
+        legacy = bool(columns) and "shop_id" not in columns
+        backups = {}
+        if legacy:
+            stamp = now_beijing().strftime("%Y%m%d%H%M%S")
+            for table in _LEGACY_TABLES:
+                if not self._table_columns(table):
+                    continue
+                old = f"{table}_legacy_{stamp}"
+                self._conn.execute(f"ALTER TABLE {table} RENAME TO {old}")
+                backups[table] = old
 
-            self._conn.execute(
-                "INSERT INTO conversations (shop_id, uid, nickname, first_seen, last_in_at,"
-                " last_reply_at, inbound_count, outbound_count, human_takeover_until,"
-                " last_result, updated_at)"
-                f" SELECT 'default', uid, {_col('nickname')}, {_col('first_seen')},"
-                f" {_col('last_in_at')}, {_col('last_reply_at')},"
-                f" {_col('inbound_count', '0')}, {_col('outbound_count', '0')},"
-                f" {_col('human_takeover_until')}, {_col('last_result')}, {_col('updated_at')}"
-                f" FROM conversations_legacy_{stamp}"
-            )
-        for table, target_cols in (
-            ("messages", "shop_id, uid, direction, role, context_type, content, msg_id, platform_time, created_at"),
-            ("replies", "shop_id, uid, content, action, result, status, error, created_at, latency_ms"),
-            ("risk_logs", "shop_id, uid, risk_type, detail, created_at"),
-        ):
-            legacy = f"{table}_legacy_{stamp}"
-            if not self._table_columns(legacy):
+        # executescript 会隐式提交。旧表上的同名索引不能代替新表的索引。
+        for statement in SCHEMA.split(";"):
+            statement = statement.strip()
+            if not statement:
                 continue
-            source_cols = [c.strip() for c in target_cols.split(",")][1:]  # 去掉 shop_id
-            select_cols = ", ".join(source_cols)
+            if "INDEX IF NOT EXISTS" in statement:
+                prefix, rest = statement.split("INDEX IF NOT EXISTS ", 1)
+                index, target = rest.split(" ON ", 1)
+                owner = self._conn.execute(
+                    "SELECT tbl_name FROM sqlite_master WHERE type='index' AND name=?", (index,)
+                ).fetchone()
+                if owner and owner[0] != target.split("(")[0]:
+                    statement = f"{prefix}INDEX IF NOT EXISTS {index}_multishop ON {target}"
+            self._conn.execute(statement)
+        for table, old in backups.items():
+            previous = set(self._table_columns(old))
+            common = [c for c in self._table_columns(table) if c in previous and c not in ("id", "shop_id")]
+            names = ", ".join(common)
             self._conn.execute(
-                f"INSERT INTO {table} ({target_cols}) SELECT 'default', {select_cols} FROM {legacy}"
+                f"INSERT INTO {table} (shop_id, {names}) SELECT 'default', {names} FROM {old} ORDER BY rowid"
             )
-        self._conn.commit()
+
+        if columns and not legacy and "last_order" not in columns:
+            self._conn.execute("ALTER TABLE conversations ADD COLUMN last_order TEXT")
+        reply_columns = self._table_columns("replies")
+        for field in ("rule_id", "reason", "question"):
+            if field not in reply_columns:
+                self._conn.execute(f"ALTER TABLE replies ADD COLUMN {field} TEXT DEFAULT ''")
+        if "is_attempt" not in self._table_columns("messages"):
+            self._conn.execute("ALTER TABLE messages ADD COLUMN is_attempt INTEGER NOT NULL DEFAULT 0")
+            self._reconcile_old_deliveries()
+        elif legacy:
+            self._reconcile_old_deliveries()
+        if columns and "waiting_since" not in columns:
+            if not legacy:
+                self._conn.execute("ALTER TABLE conversations ADD COLUMN waiting_since TEXT")
+            self._backfill_waiting()
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_queue_open ON conversations"
+            f"(shop_id, waiting_since, human_takeover_until, last_result) WHERE {_QUEUE_CANDIDATE}"
+        )
+
+    def _reconcile_old_deliveries(self) -> None:
+        """2.2 把失败尝试也写进了聊天。不删除原记录，只标记能与回执明确对应的行。"""
+        # 如果同一秒、同一内容同时有成功和失败回执，保留原始历史以免误判。
+        self._conn.execute("""
+            UPDATE messages SET is_attempt=1 WHERE id IN (
+                SELECT m.id FROM replies r JOIN messages m
+                  ON m.shop_id=r.shop_id AND m.uid=r.uid AND m.direction='out'
+                  AND m.created_at=r.created_at AND m.content=r.content
+                WHERE (r.status IN ('failed','rejected','skipped','unconfirmed')
+                       OR r.result IN ('transfer','no_match'))
+                AND NOT EXISTS (
+                   SELECT 1 FROM replies ok WHERE ok.shop_id=m.shop_id AND ok.uid=m.uid
+                     AND ok.created_at=m.created_at AND ok.content=m.content AND ok.status='sent'
+                     AND COALESCE(ok.result,'') NOT IN ('transfer','no_match')
+                )
+            )
+        """)
+        self._conn.execute("""
+            UPDATE conversations AS c SET
+                outbound_count=(SELECT count(*) FROM messages m WHERE m.shop_id=c.shop_id AND m.uid=c.uid
+                                AND m.direction='out' AND m.is_attempt=0),
+                last_reply_at=(SELECT m.created_at FROM messages m WHERE m.shop_id=c.shop_id AND m.uid=c.uid
+                                AND m.direction='out' AND m.is_attempt=0 ORDER BY m.id DESC LIMIT 1),
+                last_result=COALESCE((
+                   SELECT CASE WHEN r.status='unconfirmed' THEN 'unconfirmed'
+                       WHEN r.status IN ('failed','rejected') AND r.result='transfer' THEN 'transfer_failed'
+                       WHEN r.status IN ('failed','rejected') THEN 'failed' END
+                   FROM replies r WHERE r.shop_id=c.shop_id AND r.uid=c.uid ORDER BY r.id DESC LIMIT 1
+                ), c.last_result)
+            WHERE (c.shop_id,c.uid) IN (SELECT shop_id,uid FROM messages WHERE is_attempt=1)
+        """)
+
+    def _backfill_waiting(self) -> None:
+        # 旧库只有秒级时间，使用自增 id 区分同一秒内的多次进线和答复。
+        self._conn.execute("""
+            UPDATE conversations AS c SET waiting_since=COALESCE((
+                SELECT m.created_at FROM messages m WHERE m.shop_id=c.shop_id AND m.uid=c.uid
+                  AND m.direction='in' AND COALESCE(m.context_type,'')<>'sync'
+                  AND m.id > COALESCE((
+                      SELECT o.id FROM messages o WHERE o.shop_id=c.shop_id AND o.uid=c.uid
+                      AND o.direction='out' AND o.is_attempt=0 ORDER BY o.id DESC LIMIT 1
+                  ),0) ORDER BY m.id LIMIT 1
+            ), CASE WHEN (last_reply_at IS NULL OR last_in_at>last_reply_at)
+                AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.shop_id=c.shop_id AND m.uid=c.uid)
+                THEN last_in_at END)
+            WHERE last_in_at IS NOT NULL AND last_in_at <> ''
+              AND COALESCE(last_result,'') NOT IN ('filtered','blacklisted','handled','transfer')
+        """)
+        self._conn.execute("""
+            UPDATE conversations AS c SET last_result='transfer_failed'
+            WHERE last_result='transfer' AND (
+                SELECT action='transfer' AND status IN ('failed','rejected') FROM replies
+                WHERE shop_id=c.shop_id AND uid=c.uid ORDER BY id DESC LIMIT 1
+            )
+        """)
 
     def close(self) -> None:
         with self._lock:
@@ -180,14 +265,20 @@ class Store:
 
     # ------------------------------------------------------------------
     def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
-        with self._lock:
-            cursor = self._conn.execute(sql, params)
-            self._conn.commit()
-            return cursor
+        with self._lock, self._conn:
+            return self._conn.execute(sql, params)
 
     def _query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:
             return list(self._conn.execute(sql, params).fetchall())
+
+    def _report(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+        """较慢的检索与多日统计使用独立读连接，避免占用接待写锁。"""
+        if not self._wal:
+            return self._query(sql, params)
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            return db.execute(sql, params).fetchall()
 
     @staticmethod
     def _shop_clause(shop_id: Optional[str], column: str = "shop_id") -> tuple[str, tuple]:
@@ -219,29 +310,38 @@ class Store:
         platform_time: float = 0.0,
         created_at: Optional[datetime] = None,
         shop_id: str = DEFAULT_SHOP,
-    ) -> None:
-        created_at = created_at or now_beijing()
-        with self._lock:
-            self._conn.execute(
+    ) -> bool:
+        """仅当当前事务首个写入该消息时返回 True，重推不重复计数。"""
+        stamp = iso(created_at or now_beijing())
+        waiting = stamp if context_type != "sync" else None
+        with self._lock, self._conn:
+            inserted = self._conn.execute(
                 "INSERT INTO messages (shop_id, uid, direction, role, context_type, content,"
-                " msg_id, platform_time, created_at) VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?)",
-                (shop_id, uid, role, context_type, content, msg_id, platform_time, iso(created_at)),
+                " msg_id, platform_time, created_at) VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(shop_id, uid, msg_id) WHERE msg_id IS NOT NULL AND msg_id <> ''"
+                " DO NOTHING",
+                (shop_id, uid, role, context_type, content, msg_id, platform_time, stamp),
             )
+            if not inserted.rowcount:
+                return False
             self._conn.execute(
                 """
                 INSERT INTO conversations (shop_id, uid, nickname, first_seen, last_in_at,
-                                           inbound_count, updated_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?)
+                                           inbound_count, updated_at, waiting_since)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
                 ON CONFLICT(shop_id, uid) DO UPDATE SET
-                    nickname = CASE WHEN excluded.nickname <> '' THEN excluded.nickname
-                                    ELSE conversations.nickname END,
+                    nickname = COALESCE(NULLIF(excluded.nickname,''), conversations.nickname),
                     last_in_at = excluded.last_in_at,
+                    waiting_since = COALESCE(conversations.waiting_since, excluded.waiting_since),
                     inbound_count = conversations.inbound_count + 1,
+                    last_result = CASE WHEN conversations.last_result IN
+                        ('failed','unconfirmed','transfer_failed','transfer_waiting')
+                        THEN conversations.last_result ELSE '' END,
                     updated_at = excluded.updated_at
                 """,
-                (shop_id, uid, nickname, iso(created_at), iso(created_at), iso(created_at)),
+                (shop_id, uid, nickname, stamp, stamp, stamp, waiting),
             )
-            self._conn.commit()
+            return True
 
     def record_outbound(
         self,
@@ -259,22 +359,34 @@ class Store:
         reason: str = "",
         question: str = "",
     ) -> None:
-        created_at = created_at or now_beijing()
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO messages (shop_id, uid, direction, role, context_type, content,"
-                " msg_id, platform_time, created_at)"
-                " VALUES (?, ?, 'out', 'SELF', 'text', ?, '', 0, ?)",
-                (shop_id, uid, content, iso(created_at)),
-            )
+        stamp = iso(created_at or now_beijing())
+        # 尝试、业务动作和真正发给买家的消息分开，避免失败文案进入 AI 上下文。
+        delivered = status == "sent" and result not in ("transfer", "no_match") and bool(content.strip())
+        failed = status in ("failed", "rejected")
+        outcome = ("transfer_failed" if result == "transfer" else "failed") if failed else result
+        if status == "unconfirmed":
+            outcome = "unconfirmed"
+        with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO replies (shop_id, uid, content, action, result, status, error,"
                 " created_at, latency_ms, rule_id, reason, question)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    shop_id, uid, content, action, result, status, error, iso(created_at),
-                    latency_ms, rule_id, reason, question,
-                ),
+                (shop_id, uid, content, action, result, status, error, stamp,
+                 latency_ms, rule_id, reason, question),
+            )
+            if not delivered:
+                self._conn.execute(
+                    "UPDATE conversations SET last_result=?, updated_at=?, "
+                    "waiting_since=CASE WHEN ? THEN NULL ELSE waiting_since END "
+                    "WHERE shop_id=? AND uid=?",
+                    (outcome, stamp, status == "sent" and result == "transfer", shop_id, uid),
+                )
+                return
+            self._conn.execute(
+                "INSERT INTO messages (shop_id, uid, direction, role, context_type, content,"
+                " msg_id, platform_time, created_at)"
+                " VALUES (?, ?, 'out', 'SELF', 'text', ?, '', 0, ?)",
+                (shop_id, uid, content, stamp),
             )
             self._conn.execute(
                 """
@@ -284,17 +396,26 @@ class Store:
                 ON CONFLICT(shop_id, uid) DO UPDATE SET
                     last_reply_at = excluded.last_reply_at,
                     outbound_count = conversations.outbound_count + 1,
-                    last_result = excluded.last_result,
+                    waiting_since = CASE WHEN excluded.last_result='transfer_notice'
+                                         THEN conversations.waiting_since ELSE NULL END,
+                    last_result = CASE
+                        WHEN conversations.last_result='unconfirmed' AND excluded.last_result='human'
+                            THEN 'unconfirmed'
+                        WHEN conversations.last_result='handled' AND excluded.last_result='transfer_notice'
+                            THEN 'handled'
+                        ELSE excluded.last_result END,
                     updated_at = excluded.updated_at
                 """,
-                (shop_id, uid, iso(created_at), result, iso(created_at)),
+                (shop_id, uid, stamp, outcome, stamp),
             )
-            self._conn.commit()
 
     def mark_result(self, uid: str, result: str, shop_id: str = DEFAULT_SHOP) -> None:
         self._execute(
-            "UPDATE conversations SET last_result=?, updated_at=? WHERE shop_id=? AND uid=?",
-            (result, iso(now_beijing()), shop_id, uid),
+            "UPDATE conversations SET last_result=CASE WHEN ?='human_takeover' "
+            "AND last_result IN ('failed','unconfirmed','transfer_failed','transfer_waiting') "
+            "THEN last_result ELSE ? END, updated_at=?, "
+            "waiting_since=CASE WHEN ? THEN NULL ELSE waiting_since END WHERE shop_id=? AND uid=?",
+            (result, result, iso(now_beijing()), result in ("blacklisted", "filtered"), shop_id, uid),
         )
 
     def set_last_order(self, uid: str, order: dict[str, Any], shop_id: str = DEFAULT_SHOP) -> None:
@@ -304,13 +425,9 @@ class Store:
             (json.dumps(order, ensure_ascii=False), iso(now_beijing()), shop_id, uid),
         )
 
-    def get_conversation(self, uid: str, shop_id: str = DEFAULT_SHOP) -> Optional[dict[str, Any]]:
-        rows = self._query(
-            "SELECT * FROM conversations WHERE shop_id=? AND uid=?", (shop_id, uid)
-        )
-        if not rows:
-            return None
-        conv = dict(rows[0])
+    @staticmethod
+    def _conversation(row: sqlite3.Row) -> dict[str, Any]:
+        conv = dict(row)
         if conv.get("last_order"):
             try:
                 conv["last_order"] = json.loads(conv["last_order"])
@@ -318,43 +435,60 @@ class Store:
                 conv["last_order"] = None
         return conv
 
+    def get_conversation(self, uid: str, shop_id: str = DEFAULT_SHOP) -> Optional[dict[str, Any]]:
+        rows = self._query("SELECT * FROM conversations WHERE shop_id=? AND uid=?", (shop_id, uid))
+        return self._conversation(rows[0]) if rows else None
+
+    def conversation_snapshot(self, uid: str, limit: int, shop_id: str) -> dict[str, Any]:
+        """消息、进线计数和接管状态一起取，避免关闭尚未显示的新进线。"""
+        with self._lock:
+            messages = self.get_messages(uid, limit, shop_id=shop_id) if uid else []
+            conv = self.get_conversation(uid, shop_id=shop_id) if uid else None
+            stamp = iso(now_beijing())
+            if conv:
+                conv["pending"] = conv["last_result"] != "handled" and bool(
+                    conv["waiting_since"] or (conv["human_takeover_until"] or "") > stamp
+                    or conv["last_result"] in _OPEN_RESULTS
+                )
+            return {"data": messages, "conversation": conv, "generated_at": stamp}
+
     def list_conversations(
-        self, limit: int = 50, *, shop_id: Optional[str] = None, search: str = ""
+        self, limit: int = 50, *, shop_id: Optional[str] = None, search: str = "", offset: int = 0,
     ) -> list[dict[str, Any]]:
-        sql = "SELECT * FROM conversations WHERE 1=1"
-        params: list[Any] = []
-        if shop_id:
-            sql += " AND shop_id=?"
-            params.append(shop_id)
+        """按最近进线顺序分页，正文使用 EXISTS，避免把整段对话 JOIN 后再去重。"""
+        clause, params = self._shop_clause(shop_id, "c.shop_id")
+        search = search.strip()
         if search:
-            sql += " AND (uid LIKE ? OR nickname LIKE ?)"
-            params.extend([f"%{search}%", f"%{search}%"])
-        sql += " ORDER BY COALESCE(last_in_at, updated_at) DESC LIMIT ?"
-        params.append(max(1, limit))
-        rows = self._query(sql, tuple(params))
-        result = []
-        for row in rows:
-            conv = dict(row)
-            if conv.get("last_order"):
-                try:
-                    conv["last_order"] = json.loads(conv["last_order"])
-                except (json.JSONDecodeError, TypeError):
-                    conv["last_order"] = None
-            result.append(conv)
-        return result
+            clause += """
+                AND (instr(lower(c.uid),lower(?)) OR instr(lower(c.nickname),lower(?))
+                     OR instr(lower(c.last_order),lower(?)) OR EXISTS (
+                        SELECT 1 FROM messages m WHERE m.shop_id=c.shop_id AND m.uid=c.uid
+                        AND m.is_attempt=0 AND instr(lower(m.content),lower(?))
+                     ))
+            """
+            params += (search,) * 4
+        query = self._report if search else self._query
+        rows = query(
+            "SELECT c.*, (SELECT substr(m.content,1,96) FROM messages m "
+            "WHERE m.shop_id=c.shop_id AND m.uid=c.uid AND m.direction='in' "
+            "ORDER BY m.id DESC LIMIT 1) AS preview FROM conversations c WHERE 1=1" + clause +
+            " ORDER BY COALESCE(c.last_in_at,c.updated_at) DESC,c.shop_id,c.uid LIMIT ? OFFSET ?",
+            params + (max(1, limit), max(0, offset)),
+        )
+        return [self._conversation(row) for row in rows]
 
     def get_messages(
         self, uid: str, limit: int = 30, shop_id: str = DEFAULT_SHOP
     ) -> list[dict[str, Any]]:
         rows = self._query(
-            "SELECT * FROM messages WHERE shop_id=? AND uid=? ORDER BY id DESC LIMIT ?",
+            "SELECT * FROM messages WHERE shop_id=? AND uid=? AND is_attempt=0 ORDER BY id DESC LIMIT ?",
             (shop_id, uid, max(1, limit)),
         )
         return [dict(row) for row in reversed(rows)]
 
     def recent_replies(self, uid: str, limit: int = 6, shop_id: str = DEFAULT_SHOP) -> list[str]:
         rows = self._query(
-            "SELECT content FROM replies WHERE shop_id=? AND uid=? AND status='sent'"
+            "SELECT content FROM messages WHERE shop_id=? AND uid=? AND direction='out' AND is_attempt=0"
             " ORDER BY id DESC LIMIT ?",
             (shop_id, uid, max(1, limit)),
         )
@@ -367,7 +501,8 @@ class Store:
         since: Optional[datetime] = None,
         shop_id: Optional[str] = None,
     ) -> list[datetime]:
-        sql = "SELECT created_at FROM replies WHERE status='sent'"
+        sql = ("SELECT created_at FROM replies WHERE status='sent' "
+               "AND COALESCE(result,'') NOT IN ('transfer','no_match') AND trim(content)<>''")
         params: list[Any] = []
         if shop_id:
             sql += " AND shop_id=?"
@@ -392,9 +527,15 @@ class Store:
         return times
 
     def history_for_ai(
-        self, uid: str, limit: int = 12, shop_id: str = DEFAULT_SHOP
+        self, uid: str, limit: int = 12, shop_id: str = DEFAULT_SHOP, *, skip_current: bool = False,
     ) -> list[dict[str, str]]:
-        messages = self.get_messages(uid, limit=limit, shop_id=shop_id)
+        if limit <= 0:
+            return []
+        messages = self.get_messages(uid, limit=limit + int(skip_current), shop_id=shop_id)
+        # 当前进线另以 question 传给模型。此前即使文本相同也是真实的历史追问。
+        if skip_current and messages and messages[-1]["direction"] == "in":
+            messages.pop()
+        messages = messages[-limit:]
         history: list[dict[str, str]] = []
         for msg in messages:
             role = "user" if msg.get("direction") == "in" else "assistant"
@@ -423,20 +564,7 @@ class Store:
         term = (term or "").strip()
         if not term:
             return []
-        like = f"%{term}%"
-        sql = (
-            "SELECT c.* FROM conversations c LEFT JOIN messages m"
-            " ON m.shop_id=c.shop_id AND m.uid=c.uid"
-            " WHERE (c.uid LIKE ? OR c.nickname LIKE ? OR m.content LIKE ?"
-            " OR c.last_order LIKE ?)"
-        )
-        params: list[Any] = [like, like, like, like]
-        if shop_id:
-            sql += " AND c.shop_id=?"
-            params.append(shop_id)
-        sql += " GROUP BY c.shop_id, c.uid ORDER BY COALESCE(c.last_in_at, c.updated_at) DESC LIMIT ?"
-        params.append(max(1, limit))
-        return [dict(row) for row in self._query(sql, tuple(params))]
+        return self.list_conversations(limit, shop_id=shop_id, search=term)
 
     # ------------------------------------------------------------------
     # 人工接管
@@ -445,8 +573,10 @@ class Store:
         self, uid: str, until: Optional[datetime], shop_id: str = DEFAULT_SHOP
     ) -> None:
         self._execute(
-            "UPDATE conversations SET human_takeover_until=?, updated_at=? WHERE shop_id=? AND uid=?",
-            (iso(until) if until else None, iso(now_beijing()), shop_id, uid),
+            "UPDATE conversations SET human_takeover_until=?, updated_at=?, "
+            "last_result=CASE WHEN ? AND last_result='human_takeover' THEN '' ELSE last_result END "
+            "WHERE shop_id=? AND uid=?",
+            (iso(until) if until else None, iso(now_beijing()), until is None, shop_id, uid),
         )
 
     def get_human_takeover(self, uid: str, shop_id: str = DEFAULT_SHOP) -> Optional[datetime]:
@@ -460,9 +590,36 @@ class Store:
         except (ValueError, TypeError):
             return None
 
+    def active_takeovers(self, shop_id: str) -> dict[str, datetime]:
+        now = now_beijing()
+        active = {}
+        for row in self._query(
+            "SELECT uid,human_takeover_until FROM conversations WHERE shop_id=? AND human_takeover_until>?",
+            (shop_id, iso(now)),
+        ):
+            try:
+                active[row["uid"]] = datetime.strptime(
+                    row["human_takeover_until"], "%Y-%m-%d %H:%M:%S"
+                ).replace(tzinfo=now.tzinfo)
+            except (TypeError, ValueError):
+                continue
+        return active
+
+    def finish_pending(self, uid: str, shop_id: str, inbound_count: int) -> bool:
+        """只结束看到的这一轮。新的进线不能被过期页面误关闭，不改变人工接管期限。"""
+        stamp = iso(now_beijing())
+        result = self._execute(
+            "UPDATE conversations SET waiting_since=NULL, last_result='handled', updated_at=? "
+            f"WHERE shop_id=? AND uid=? AND inbound_count=? AND {_PENDING}",
+            (stamp, shop_id, uid, inbound_count, stamp),
+        )
+        return result.rowcount == 1
+
     def expire_human_takeovers(self) -> int:
         cursor = self._execute(
-            "UPDATE conversations SET human_takeover_until=NULL WHERE human_takeover_until IS NOT NULL"
+            "UPDATE conversations SET human_takeover_until=NULL, "
+            "last_result=CASE WHEN last_result='human_takeover' THEN '' ELSE last_result END "
+            "WHERE human_takeover_until IS NOT NULL"
             " AND human_takeover_until <= ?",
             (iso(now_beijing()),),
         )
@@ -495,51 +652,79 @@ class Store:
     # ------------------------------------------------------------------
     # 统计 / 洞察
     # ------------------------------------------------------------------
-    def today_stats(self, shop_id: Optional[str] = None) -> dict[str, Any]:
-        today = now_beijing().strftime("%Y-%m-%d")
-        start = f"{today} 00:00:00"
+    _METRICS = ("inbound_messages", "conversations", "auto_replies", "transfers",
+                "failed_replies", "risk_events")
+
+    @classmethod
+    def empty_metrics(cls, date: str, shop_id: str) -> dict[str, Any]:
+        return {"date": date, "shop_id": shop_id, **dict.fromkeys(cls._METRICS, 0)}
+
+    def _metrics(self, start: datetime, *, shop_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """一次范围查询覆盖所有店铺和日期。同步记录、人工回复和转接不计为自动回复。"""
         clause, params = self._shop_clause(shop_id)
+        window = " WHERE created_at>=?" + clause
+        args = (start.strftime("%Y-%m-%d 00:00:00"),) + params
+        rows = self._report(
+            """
+            WITH activity AS (
+              SELECT substr(created_at,1,10) AS day,shop_id,
+                     COUNT(*) AS inbound,COUNT(DISTINCT uid) AS buyers,0 AS sent,
+                     0 AS transfers,0 AS failures,0 AS risk
+              FROM messages""" + window + """
+              AND direction='in' AND COALESCE(context_type,'')<>'sync' GROUP BY day,shop_id
+              UNION ALL
+              SELECT substr(created_at,1,10) AS day,shop_id,0,0,
+                     SUM(CASE WHEN status='sent' AND COALESCE(action,'')<>'human'
+                          AND COALESCE(result,'') NOT IN ('transfer','human','no_match')
+                          AND trim(content)<>'' THEN 1 ELSE 0 END),
+                     SUM(CASE WHEN status='sent' AND result='transfer' THEN 1 ELSE 0 END),
+                     SUM(CASE WHEN status IN ('failed','rejected') THEN 1 ELSE 0 END),0
+              FROM replies""" + window + """ GROUP BY day,shop_id
+              UNION ALL
+              SELECT substr(created_at,1,10) AS day,shop_id,0,0,0,0,0,COUNT(*)
+              FROM risk_logs""" + window + """ GROUP BY day,shop_id
+            )
+            SELECT day AS date,shop_id,SUM(inbound) AS inbound_messages,SUM(buyers) AS conversations,
+                   SUM(sent) AS auto_replies,SUM(transfers) AS transfers,SUM(failures) AS failed_replies,
+                   SUM(risk) AS risk_events FROM activity GROUP BY day,shop_id ORDER BY day,shop_id
+            """, args * 3,
+        )
+        return [dict(r) for r in rows]
 
-        def count(sql: str, extra: tuple = ()) -> int:
-            rows = self._query(sql + clause, extra + params)
-            return int(rows[0]["n"]) if rows else 0
+    def today_overview(self) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        now = now_beijing()
+        today = now.strftime("%Y-%m-%d")
+        total = self.empty_metrics(today, "all")
+        shops = {}
+        for row in self._metrics(now):
+            if row["date"] == today:
+                shops[row["shop_id"]] = row
+                for key in self._METRICS:
+                    total[key] += row[key]
+        return total, shops
 
-        return {
-            "date": today,
-            "shop_id": shop_id or "all",
-            "inbound_messages": count(
-                "SELECT COUNT(*) AS n FROM messages WHERE direction='in' AND created_at>=?", (start,)
-            ),
-            "conversations": count(
-                "SELECT COUNT(*) AS n FROM conversations WHERE last_in_at>=?", (start,)
-            ),
-            "auto_replies": count(
-                "SELECT COUNT(*) AS n FROM replies WHERE status='sent' AND created_at>=?", (start,)
-            ),
-            "transfers": count(
-                "SELECT COUNT(*) AS n FROM replies WHERE result='transfer' AND status='sent'"
-                " AND created_at>=?",
-                (start,),
-            ),
-            "failed_replies": count(
-                "SELECT COUNT(*) AS n FROM replies WHERE status IN ('rejected','failed')"
-                " AND created_at>=?",
-                (start,),
-            ),
-            "risk_events": count(
-                "SELECT COUNT(*) AS n FROM risk_logs WHERE created_at>=?", (start,)
-            ),
-        }
+    def today_stats(self, shop_id: Optional[str] = None) -> dict[str, Any]:
+        total, shops = self.today_overview()
+        if not shop_id:
+            return total
+        return shops.get(shop_id, self.empty_metrics(total["date"], shop_id))
 
     def shop_today_summary(self) -> list[dict[str, Any]]:
-        """按店铺汇总今日数据（面板「店铺状态」用）。"""
-        rows = self._query(
-            "SELECT shop_id, COUNT(*) AS n FROM conversations WHERE last_in_at>=?"
-            " GROUP BY shop_id",
-            (now_beijing().strftime("%Y-%m-%d 00:00:00"),),
-        )
-        shops = [str(row["shop_id"]) for row in rows]
-        return [self.today_stats(shop_id) for shop_id in shops]
+        return list(self.today_overview()[1].values())
+
+    def daily_counts(self, *, shop_id: Optional[str] = None, days: int = 7) -> list[dict[str, Any]]:
+        """含今天的北京时间自然日。同一买家在不同店铺分别计数，空日期补零。"""
+        days = min(30, max(1, days))
+        start = now_beijing() - timedelta(days=days-1)
+        result = {}
+        for i in range(days):
+            date = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+            result[date] = self.empty_metrics(date, shop_id or "all")
+        for row in self._metrics(start, shop_id=shop_id):
+            if row["date"] in result:
+                for key in self._METRICS:
+                    result[row["date"]][key] += row[key]
+        return list(result.values())
 
     def reply_result_breakdown(self, shop_id: Optional[str] = None) -> dict[str, int]:
         sql = "SELECT result, COUNT(*) AS n FROM replies WHERE result <> ''"
@@ -552,14 +737,19 @@ class Store:
 
     def hourly_counts(self, *, shop_id: Optional[str] = None, days: int = 1) -> list[dict[str, Any]]:
         """按小时统计进线量（最近 N 天，最多 48 小时窗口）。"""
-        since = iso(now_beijing() - timedelta(days=max(1, days)))
+        hours = min(2, max(1, days)) * 24
+        now = now_beijing()
+        since = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours - 1)
         clause, params = self._shop_clause(shop_id)
         rows = self._query(
             "SELECT substr(created_at, 1, 13) AS hour, COUNT(*) AS n FROM messages"
-            " WHERE direction='in' AND created_at>=?" + clause + " GROUP BY hour ORDER BY hour",
-            (since,) + params,
+            " WHERE direction='in' AND COALESCE(context_type,'')<>'sync' AND created_at BETWEEN ? AND ?"
+            + clause + " GROUP BY hour ORDER BY hour",
+            (iso(since), iso(now)) + params,
         )
-        return [{"hour": str(row["hour"]), "count": int(row["n"])} for row in rows]
+        counts = {r["hour"]: r["n"] for r in rows}
+        slots = [iso(since + timedelta(hours=i))[:13] for i in range(hours)]
+        return [{"hour": slot, "count": counts.get(slot, 0)} for slot in slots]
 
     def transfer_reasons(
         self, *, shop_id: Optional[str] = None, days: int = 7, limit: int = 10
@@ -607,71 +797,99 @@ class Store:
         """质检用：返回最近 N 天有消息的会话及其消息（按会话聚合）。"""
         since = iso(now_beijing() - timedelta(days=max(1, days)))
         clause, params = self._shop_clause(shop_id)
-        convs = self._query(
-            "SELECT shop_id, uid, nickname, last_in_at, last_result FROM conversations"
-            " WHERE last_in_at>=?" + clause + " ORDER BY last_in_at DESC LIMIT ?",
-            (since,) + params + (max(1, limit),),
+        rows = self._report(
+            """WITH recent AS (
+              SELECT shop_id, uid, nickname, last_in_at, last_result FROM conversations
+              WHERE last_in_at>=?""" + clause + """
+              ORDER BY last_in_at DESC,shop_id,uid LIMIT ?
+            )
+            SELECT c.*,m.id,m.direction,m.role,m.content,m.created_at FROM recent c
+            LEFT JOIN messages m ON m.shop_id=c.shop_id AND m.uid=c.uid AND m.created_at>=?
+              AND COALESCE(m.context_type,'')<>'sync' AND m.is_attempt=0
+            ORDER BY c.last_in_at DESC,c.shop_id,c.uid,m.id
+            """, (since,) + params + (max(1, limit), since),
         )
-        result: list[dict[str, Any]] = []
-        for conv in convs:
-            messages = self._query(
-                "SELECT direction, role, content, created_at FROM messages"
-                " WHERE shop_id=? AND uid=? AND created_at>=? ORDER BY id",
-                (conv["shop_id"], conv["uid"], since),
-            )
-            result.append(
-                {
-                    "shop_id": conv["shop_id"],
-                    "uid": conv["uid"],
-                    "nickname": conv["nickname"],
-                    "last_in_at": conv["last_in_at"],
-                    "last_result": conv["last_result"],
-                    "messages": [dict(row) for row in messages],
-                }
-            )
-        return result
+        grouped = {}
+        for row in rows:
+            key = (row["shop_id"], row["uid"])
+            if key not in grouped:
+                grouped[key] = {k: row[k] for k in ("shop_id", "uid", "nickname", "last_in_at", "last_result")}
+                grouped[key]["messages"] = []
+            if row["id"] is not None:
+                grouped[key]["messages"].append(
+                    {k: row[k] for k in ("direction", "role", "content", "created_at")}
+                )
+        return list(grouped.values())
 
     # ------------------------------------------------------------------
     # 待处理队列
     # ------------------------------------------------------------------
-    def pending_conversations(
-        self,
-        *,
-        shop_id: Optional[str] = None,
-        overdue_seconds: int = 120,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        """需要人工关注的会话：等待超时 / 转接失败 / 人工接管中。"""
+    def pending_page(
+        self, *, shop_id: Optional[str] = None, overdue_seconds: int = 120,
+        limit: int = 50, offset: int = 0, kind: str = "all",
+    ) -> dict[str, Any]:
+        """保留所有未结请求，按失败、超时、转接、等待、人工接管排序。"""
         now = now_beijing()
         threshold = iso(now - timedelta(seconds=max(30, overdue_seconds)))
         clause, params = self._shop_clause(shop_id)
-        rows = self._query(
-            "SELECT * FROM conversations WHERE ("
-            " (last_in_at IS NOT NULL AND last_in_at >= ? AND (last_reply_at IS NULL OR last_reply_at < last_in_at))"
-            " OR last_result='transfer' OR last_result='transfer_failed'"
-            " OR (human_takeover_until IS NOT NULL AND human_takeover_until > ?)"
-            ")" + clause + " ORDER BY COALESCE(last_in_at, updated_at) DESC LIMIT ?",
-            (threshold, iso(now)) + params + (max(1, limit),),
-        )
+        sql = f"""
+            WITH queue AS (
+                SELECT c.*, CASE
+                  WHEN last_result='transfer_failed' THEN 'transfer_failed'
+                  WHEN last_result IN ('failed','unconfirmed') THEN last_result
+                  WHEN last_result='transfer_waiting' THEN 'transfer_waiting'
+                  WHEN last_result='transfer' THEN 'transfer'
+                  WHEN human_takeover_until>? THEN 'human'
+                  WHEN waiting_since<=? THEN 'overdue'
+                  ELSE 'waiting' END AS pending_reason
+                FROM conversations c WHERE {_PENDING}
+        """ + clause + ") "
+        args = (iso(now), threshold, iso(now)) + params
+        kinds = {
+            "all": (), "overdue": ("overdue",), "waiting": ("waiting",),
+            "failed": ("failed", "transfer_failed", "unconfirmed"),
+            "human": ("human", "transfer", "transfer_waiting"),
+        }
+        if kind not in kinds:
+            raise ValueError("未知的待处理筛选条件")
+        values = kinds[kind]
+        selection = " WHERE pending_reason IN (" + ",".join("?" for _ in values) + ")" if values else ""
+        limit, offset = max(1, limit), max(0, offset)
+        with self._lock:
+            totals = self._query(sql + "SELECT pending_reason,COUNT(*) AS n FROM queue GROUP BY pending_reason", args)
+            by_reason = {r["pending_reason"]: r["n"] for r in totals}
+            counts = {key: sum(by_reason.get(v, 0) for v in options) for key, options in kinds.items()}
+            counts["all"] = sum(by_reason.values())
+            rows = self._query(
+                sql + """SELECT q.*, (SELECT substr(m.content,1,96) FROM messages m
+                         WHERE m.shop_id=q.shop_id AND m.uid=q.uid AND m.direction='in'
+                         ORDER BY m.id DESC LIMIT 1) AS preview FROM queue q""" + selection +
+                """ ORDER BY CASE pending_reason WHEN 'unconfirmed' THEN 0 WHEN 'transfer_failed' THEN 0 WHEN 'failed' THEN 1
+                   WHEN 'overdue' THEN 2 WHEN 'transfer_waiting' THEN 3 WHEN 'waiting' THEN 4 ELSE 5 END,
+                   COALESCE(waiting_since, last_in_at, updated_at), shop_id,uid LIMIT ? OFFSET ?""",
+                args + values + (limit, offset),
+            ) if counts[kind] else []
         result = []
         for row in rows:
-            conv = dict(row)
-            waiting = None
-            if conv.get("last_in_at") and (
-                not conv.get("last_reply_at") or conv["last_reply_at"] < conv["last_in_at"]
-            ):
+            conv = self._conversation(row)
+            conv["waiting_seconds"] = None
+            if conv["waiting_since"]:
                 try:
-                    start = datetime.strptime(conv["last_in_at"], "%Y-%m-%d %H:%M:%S").replace(
-                        tzinfo=now.tzinfo
-                    )
-                    waiting = max(0, int((now - start).total_seconds()))
+                    start = datetime.strptime(conv["waiting_since"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=now.tzinfo)
+                    conv["waiting_seconds"] = max(0, int((now-start).total_seconds()))
                 except (ValueError, TypeError):
-                    waiting = None
-            conv["waiting_seconds"] = waiting
-            if conv.get("human_takeover_until"):
-                conv["human_active"] = conv["human_takeover_until"] > iso(now)
+                    pass
+            conv["human_active"] = bool((conv.get("human_takeover_until") or "") > iso(now))
             result.append(conv)
-        return result
+        return {"data": result, "counts": counts, "total": counts[kind], "limit": limit,
+                "offset": offset, "has_more": offset + len(result) < counts[kind]}
+
+    def pending_conversations(
+        self, *, shop_id: Optional[str] = None, overdue_seconds: int = 120,
+        limit: int = 50, offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        return self.pending_page(shop_id=shop_id, overdue_seconds=overdue_seconds,
+                                 limit=limit, offset=offset)["data"]
 
     # ------------------------------------------------------------------
     # 导出
@@ -679,30 +897,42 @@ class Store:
     def export(
         self, path: Path, *, days: int = 30, shop_id: Optional[str] = None
     ) -> int:
-        since = iso(now_beijing() - timedelta(days=max(1, days)))
+        """在独立只读快照上逐行导出，同一窗口的消息、尝试和风控只带出相关会话。"""
+        if not 1 <= days <= 36500:
+            raise ValueError("导出天数需在 1 到 36500 之间")
+        now = now_beijing()
+        since = iso(now - timedelta(days=days))
         clause, params = self._shop_clause(shop_id)
-
-        def rows(table: str) -> list[dict[str, Any]]:
-            return [
-                dict(r)
-                for r in self._query(
-                    f"SELECT * FROM {table} WHERE created_at>=?" + clause + " ORDER BY id",
-                    (since,) + params,
-                )
-            ]
-
-        conversations = self.list_conversations(limit=10000, shop_id=shop_id)
-        data = {
-            "exported_at": iso(now_beijing()),
-            "since": since,
-            "shop_id": shop_id or "all",
-            "conversations": conversations,
-            "messages": rows("messages"),
-            "replies": rows("replies"),
-            "risk_logs": rows("risk_logs"),
-        }
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        return len(data["messages"])
+        window = " WHERE created_at BETWEEN ? AND ?" + clause
+        args = (since, iso(now)) + params
+        related = " UNION ".join(
+            "SELECT shop_id,uid FROM " + table + window for table in ("messages", "replies", "risk_logs")
+        )
+        queries = (
+            ("conversations", "SELECT * FROM conversations WHERE (shop_id,uid) IN (" + related
+             + ") ORDER BY COALESCE(last_in_at,updated_at) DESC,shop_id,uid", args * 3),
+            ("messages", "SELECT * FROM messages" + window + " AND is_attempt=0 ORDER BY id", args),
+            ("replies", "SELECT * FROM replies" + window + " ORDER BY id", args),
+            ("risk_logs", "SELECT * FROM risk_logs" + window + " ORDER BY id", args),
+        )
+        meta = {"exported_at": iso(now), "since": since, "shop_id": shop_id or "all"}
+        count = 0
+        with private_output(path) as pending:
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                with pending.open("w", encoding="utf-8") as out:
+                    out.write(json.dumps(meta, ensure_ascii=False)[:-1])
+                    for name, statement, values in queries:
+                        out.write(',\n  "' + name + '": [')
+                        for i, row in enumerate(db.execute(statement, values)):
+                            value = self._conversation(row) if name == "conversations" else dict(row)
+                            out.write((",\n    " if i else "\n    ") + json.dumps(value, ensure_ascii=False))
+                            if name == "messages":
+                                count += 1
+                        out.write("\n  ]")
+                    out.write("\n}\n")
+        return count
 
     # ------------------------------------------------------------------
     # KV

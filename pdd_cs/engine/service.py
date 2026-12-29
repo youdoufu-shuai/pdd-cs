@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+import statistics
 from typing import Any, Optional
 
 from ..alerts import (
@@ -34,54 +34,26 @@ from .worker import ShopStartError, ShopWorker
 
 logger = logging.getLogger("pdd_cs.service")
 
-# 状态聚合时用到的数值字段
-_SUM_FIELDS = ("conversations", "auto_replies", "waiting_count", "overdue_count")
 
-
-def _aggregate_sla(workers: list[ShopWorker]) -> dict[str, Any]:
-    """把各店铺的 SLA 快照合成一份（面板顶部 KPI 用）。"""
-    if not workers:
-        return {
-            "conversations": 0,
-            "auto_replies": 0,
-            "avg_first_response_seconds": None,
-            "p90_first_response_seconds": None,
-            "within_sla_rate": None,
-            "sla_threshold_seconds": 180.0,
-            "waiting_count": 0,
-            "overdue_count": 0,
-        }
-    snapshots = [worker.sla.snapshot() for worker in workers]
-    conversations = sum(snapshot.get("conversations", 0) for snapshot in snapshots)
-    auto_replies = sum(snapshot.get("auto_replies", 0) for snapshot in snapshots)
-    waiting = sum(snapshot.get("waiting_count", 0) for snapshot in snapshots)
-    overdue = sum(snapshot.get("overdue_count", 0) for snapshot in snapshots)
-
-    weighted_avg: Optional[float] = None
-    weights = [s for s in snapshots if s.get("avg_first_response_seconds") is not None]
-    if weights:
-        total = sum(
-            (s["avg_first_response_seconds"] or 0) * max(1, s.get("conversations", 0))
-            for s in weights
-        )
-        weight_sum = sum(max(1, s.get("conversations", 0)) for s in weights)
-        weighted_avg = round(total / weight_sum, 1) if weight_sum else None
-
-    rates = [s["within_sla_rate"] for s in snapshots if s.get("within_sla_rate") is not None]
-    p90s = [
-        s["p90_first_response_seconds"]
-        for s in snapshots
-        if s.get("p90_first_response_seconds") is not None
-    ]
+def _aggregate_sla(workers: list[ShopWorker], shops: list[dict[str, Any]]) -> dict[str, Any]:
+    """从会话样本计算分位数和达标率。无首响样本的会话不参与平均。"""
+    first = []
+    within = 0
+    for worker in workers:
+        for stat in list(worker.sla.conversations.values()):
+            seconds = stat.first_response_seconds
+            if seconds is not None:
+                first.append(seconds)
+                within += int(seconds <= worker.sla.first_response_seconds)
+    first.sort()
+    totals = {key: sum(shop["sla"][key] for shop in shops)
+              for key in ("conversations", "auto_replies", "waiting_count", "overdue_count")}
     return {
-        "conversations": conversations,
-        "auto_replies": auto_replies,
-        "avg_first_response_seconds": weighted_avg,
-        "p90_first_response_seconds": max(p90s) if p90s else None,
-        "within_sla_rate": round(sum(rates) / len(rates), 4) if rates else None,
-        "sla_threshold_seconds": workers[0].sla.first_response_seconds,
-        "waiting_count": waiting,
-        "overdue_count": overdue,
+        **totals,
+        "avg_first_response_seconds": round(statistics.mean(first), 1) if first else None,
+        "p90_first_response_seconds": round(first[round((len(first) - 1) * 0.9)], 1) if first else None,
+        "within_sla_rate": round(within / len(first), 4) if first else None,
+        "sla_threshold_seconds": workers[0].sla.first_response_seconds if workers else 180.0,
     }
 
 
@@ -93,6 +65,7 @@ class PDDAutoReplyService:
         ensure_dirs(config)
         self.started_at = now_beijing()
         self.started = False
+        self.demo_mode = False
 
         self.store = Store(config.data_dir / "pdd_cs.db")
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -297,7 +270,8 @@ class PDDAutoReplyService:
     @staticmethod
     def _worker_connected(worker: ShopWorker) -> bool:
         channel = getattr(worker, "channel", None)
-        return bool(channel is not None and getattr(channel, "connected", False))
+        return bool(channel is not None and getattr(channel, "connected", False)
+                    and getattr(getattr(channel, "stats", None), "online", None) is not False)
 
     def check_offline_alerts(self, now: Optional[float] = None, *, force: bool = False) -> list[dict[str, Any]]:
         """检查店铺连接状态：掉线超过阈值发告警，恢复后发恢复通知。
@@ -368,8 +342,10 @@ class PDDAutoReplyService:
         now = asyncio.get_event_loop().time()
         if not force and now < self.heartbeat.next_due():
             return
+        # 心跳只需要连接状态和当日汇总，无需生成各店的完整会话、质检或 SLA 内容。
         payload = {
-            "shops": self.shops_summary(),
+            "shops": [{"shop_id": w.shop_id, "channel": {"connected": self._worker_connected(w)}}
+                      for w in self.workers.values()],
             "today": self.store.today_stats(),
             "startup_errors": self.startup_errors,
         }
@@ -464,8 +440,9 @@ class PDDAutoReplyService:
             state = channel.status_dict() if channel else {}
             shops.append({
                 "shop_id": worker.shop_id,
-                "connected": bool(state.get("connected")),
+                "connected": bool(state.get("connected")) and state.get("online") is not False,
                 "state": state.get("state"),
+                "online": state.get("online"),
             })
         default = self.default_worker
         channel = default.channel if default else None
@@ -479,15 +456,19 @@ class PDDAutoReplyService:
             "startup_errors": errors,
         }
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, queue: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         workers = list(self.workers.values())
         default = self.default_worker
-        shops = [worker.status() for worker in workers]
-        channel = default.channel.status_dict() if (default and default.channel) else {"state": "stopped"}
-        overdue: list[dict[str, Any]] = []
-        for worker in workers:
-            overdue.extend(worker.status()["overdue"])
-        pending = self.pending()
+        today, shop_stats = self.store.today_overview()
+        shops = [
+            w.status(today=shop_stats.get(w.shop_id, Store.empty_metrics(today["date"], w.shop_id)))
+            for w in workers
+        ]
+        channel = shops[0]["channel"] if shops else {"state": "stopped"}
+        overdue = [item for shop in shops for item in shop["overdue"]]
+        compact = queue is not None
+        if queue is None:
+            queue = self.pending_page(limit=10)
         return {
             "app": self.config.app_name,
             "shop": default.shop_name if len(workers) == 1 and default else f"{len(workers)} 个店铺",
@@ -496,7 +477,7 @@ class PDDAutoReplyService:
             "started": self.started,
             "setup_mode": (not self.workers)
             or (bool(self.workers) and len(self.startup_errors) == len(self.workers)),
-            "online_shops": sum(1 for worker in self.workers.values() if self._worker_connected(worker)),
+            "online_shops": sum(1 for worker in workers if self._worker_connected(worker)),
             "channel": channel,
             "llm": {
                 "enabled": bool(default and default.ai and default.ai.ready),
@@ -512,12 +493,12 @@ class PDDAutoReplyService:
             },
             "rules": self.rules.stats(),
             "knowledge": self.knowledge.stats() if self.knowledge else {"files": 0, "snippets": 0},
-            "sla": _aggregate_sla(workers),
-            "today": self.store.today_stats(),
-            "reply_breakdown": self.store.reply_result_breakdown(),
+            "sla": _aggregate_sla(workers, shops),
+            "today": today,
+            **({} if compact else {"reply_breakdown": self.store.reply_result_breakdown()}),
             "overdue": overdue,
-            "pending_count": len(pending),
-            "pending": pending[:10],
+            "pending_count": queue["counts"]["all"],
+            **({} if compact else {"pending": queue["data"][:10]}),
             "cookie": default.cookie_summary if default else "",
             "last_error": self.last_error,
             "startup_errors": self.startup_errors,
@@ -554,18 +535,75 @@ class PDDAutoReplyService:
         }
 
     def shops_summary(self) -> list[dict[str, Any]]:
-        return [worker.status() for worker in self.workers.values()]
+        total, shops = self.store.today_overview()
+        return [w.status(today=shops.get(w.shop_id, Store.empty_metrics(total["date"], w.shop_id)))
+                for w in list(self.workers.values())]
+
+    def pending_page(
+        self, shop_id: Optional[str] = None, *, limit: Optional[int] = None, offset: int = 0,
+        kind: str = "all",
+    ) -> dict[str, Any]:
+        cfg = self.config.pending
+        page = self.store.pending_page(
+            shop_id=shop_id, overdue_seconds=cfg.overdue_seconds, kind=kind, offset=offset,
+            limit=min(max(1, limit), cfg.max_items) if limit is not None else cfg.max_items,
+        )
+        for row in page["data"]:
+            worker = self.worker(row["shop_id"])
+            row["shop_name"] = worker.shop_display_name if worker else row["shop_id"]
+        return page
 
     def pending(self, shop_id: Optional[str] = None) -> list[dict[str, Any]]:
-        rows = self.store.pending_conversations(
-            shop_id=shop_id,
-            overdue_seconds=self.config.pending.overdue_seconds,
-            limit=self.config.pending.max_items,
-        )
-        for row in rows:
-            shop = self.workers.get(str(row.get("shop_id")))
-            row["shop_name"] = shop.shop_display_name if shop else row.get("shop_id")
-        return rows
+        return self.pending_page(shop_id)["data"]
+
+    async def manage_conversation(
+        self, command: str, uid: str, shop_id: Optional[str], inbound_count: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """只操作本地接待状态，所有写入在工作单元的事件循环内串行执行。"""
+        if not shop_id and len(self.workers) != 1:
+            raise ValueError("请选择具体店铺")
+        worker = self.worker(shop_id)
+        if not worker or not uid:
+            raise ValueError("未找到店铺或客户")
+        shop = worker.shop_id
+        conv = self.store.get_conversation(uid, shop_id=shop)
+        if not conv:
+            raise ValueError("会话不存在，请刷新列表")
+        if command == "takeover":
+            if worker.config.behavior.human_takeover_minutes <= 0:
+                raise ValueError("请先在系统设置中填写人工接管时长")
+            await worker._activate_human_takeover(uid, reason="工作台手动接管")
+        elif command == "finish":
+            if type(inbound_count) is not int or inbound_count < 0:
+                raise ValueError("缺少有效的进线计数，请刷新后再试")
+            if not self.store.finish_pending(uid, shop, inbound_count):
+                return {"ok": False, "error": "会话已更新，请核对最新消息再标记"}
+            worker.cancel_pending_reply(uid)
+            worker.sla.get(uid).pending_since = None
+        elif command == "resume":
+            self.resume_ai(uid, shop_id=shop)
+        else:
+            raise ValueError("不支持的会话操作")
+        return {"ok": True, "shop_id": shop, "uid": uid,
+                "conversation": self.store.get_conversation(uid, shop_id=shop)}
+
+    def desk(
+        self, *, shop_id: Optional[str], kind: str, limit: int, offset: int, search: str,
+        conversations: bool, days: int,
+    ) -> dict[str, Any]:
+        """一轮刷新只请求当前列表。历史趋势按需加载，不触发质检。"""
+        page = self.pending_page(shop_id, limit=1 if conversations else limit,
+                                 kind=kind, offset=0 if conversations else offset)
+        status = self.status(queue=page)
+        if conversations:
+            rows = self.store.list_conversations(limit + 1, shop_id=shop_id, search=search, offset=offset)
+            page = {"data": rows[:limit], "counts": page["counts"], "limit": limit,
+                    "offset": offset, "has_more": len(rows) > limit}
+        response = {"status": status, "page": page, "refresh_seconds": self.config.dashboard.refresh_seconds,
+                    "generated_at": iso(now_beijing()), "demo": getattr(self, "demo_mode", False)}
+        if days:
+            response["daily"] = self.store.daily_counts(shop_id=shop_id, days=days)
+        return response
 
     def insights(self, shop_id: Optional[str] = None) -> dict[str, Any]:
         top_n = self.config.insights.top_n
@@ -582,7 +620,7 @@ class PDDAutoReplyService:
             "knowledge_gaps": self.store.knowledge_gaps(
                 shop_id=shop_id, days=days, limit=top_n
             ),
-            "shops_summary": self.store.shop_today_summary(),
+            "shops_summary": [self.store.today_stats(shop_id)] if shop_id else self.store.shop_today_summary(),
         }
 
     def qc_scan(
